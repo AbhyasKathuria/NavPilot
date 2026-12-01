@@ -129,12 +129,29 @@ $$\text{Ship Domain } SS = L \times B \times D$$
 
 ---
 
+## 🌍 Dual-Dashboard Architecture
+
+NavPilot now features **two synchronized navigation dashboards** in one application:
+
+1. **🧪 Dashboard 1: Grid Simulator** — Interactive 50×50 bathymetric sea sandbox with image/map auto-recognition, full entity builder (`Land`, `Shoals`, `Cargo Ships`, `Mini Ships`, `Drift Hazards`), real-time Blue Domain ($SS = L \times B \times D$) disturbance emergency stop (`0.0 kn`), full path recalculation, and automated zero-collision audit.
+2. **🌍 Dashboard 2: Live Ocean Routing** — Real-world ocean navigation & voyage planner powered by:
+   - **OpenFreeMap + OpenSeaMap**: Crisp vector base charts (`Liberty`, `Bright`, `Positron`) with OpenSeaMap nautical seamark tiles (`tiles.openseamap.org/seamark`).
+   - **Searoute (`searoute-py`) + 3-Stage Hybrid Routing**: Stage 1 continent-avoiding shipping lanes (`Searoute` with canal/strait passage restrictions) $\to$ Stage 2 `Geodesic RRT*` kinematic smoothing $\to$ Stage 3 `Somersault Monkey Search` optimization avoiding storm zones, rough seas, and live AIS traffic.
+   - **Live Marine Weather**: **Open-Meteo Marine** (wave height, swell, period, ocean currents) + **Infoplaza Marine API** (ECMWF HRES wind/gusts/visibility, WAM max wave height, RTOFS sea surface temp, `/v1/storms` active Tropical Cyclones, and WPI global port database).
+   - **Real-Time Global Vessel Feeds**: **AISStream.io** live WebSocket feed (`/ws/ais`) + **MyShipTracking API v2** (`/api/v2/vessel/zone` & `/vessel/search`) with plot-ship-on-map, click-to-inspect weather, and live voyage playback with Blue Circle emergency stop & **Path B** ocean rerouting.
+
+---
+
 ## 🚀 Quickstart
 
-### Option 1: Web Application (Single-Page Browser Simulator)
-- **1-Click Launch**: Double-click **`start.bat`** to open NavPilot instantly in your default web browser.
-- **Manual Launch**: Double-click **`index.html`** or extract and open from **`NavPilot.zip`**.
-- *Zero installation required* — runs offline with pure HTML5, CSS3, and vanilla JavaScript!
+### Option 1: Dual-Dashboard Web App + Live Proxy Server
+1. Copy `.env.example` to `.env` and add your API keys (`INFOPLAZA_API_KEY`, `MYSHIPTRACKING_API_KEY`, `AISSTREAM_API_KEY`).
+2. Install Python dependencies:
+   ```bash
+   pip install -r python/requirements.txt
+   ```
+3. **1-Click Launch**: Double-click **`start.bat`** (starts `python server.py` on `http://127.0.0.1:8765` and opens NavPilot in your browser).
+- *Note*: Dashboard 1 also runs completely offline if opened via `index.html`.
 
 ### Option 2: Python Architecture & Benchmark Suite
 - **1-Click Launch**: Double-click **`run_python.bat`** on Windows.
@@ -180,16 +197,18 @@ $$\text{Ship Domain } SS = L \times B \times D$$
 
 ```
 NavPilot/
-├── start.bat                   # 1-click Windows launcher for Web Simulator
-├── run_python.bat              # 1-click Windows launcher for Python Simulation
+├── server.py                   # Unified FastAPI proxy server (Searoute, Infoplaza, MyShipTracking, AISStream WS)
+├── .env.example                # API key environment template (copy to .env locally)
+├── start.bat                   # 1-click Windows launcher starting server.py + browser UI
+├── run_python.bat              # 1-click Windows launcher for Python CLI Simulation
 ├── run_simulation.py           # Python simulation & benchmark entry point
-├── index.html                  # Single-page interface with 3-stage UI, uploader & telemetry
+├── index.html                  # Dual-dashboard SPA (Grid Simulator + Live Ocean Routing)
 ├── style.css                   # Strict 4-color palette CSS stylesheet (#E0F4FF/#87C4FF/#39A7FF/#FFEED9)
 ├── README.md                   # Technical documentation and operational guide
 ├── sample_sea_map.png          # Ready-to-test sample top-down nautical sea map image
-├── NavPilot.zip                # Offline distribution package
+├── NavPilot.zip                # Distribution package (excludes personal .env keys)
 ├── navpilot_simulation.png     # High-resolution simulation plot output
-├── js/                         # JavaScript Implementation (Browser Simulator)
+├── js/                         # JavaScript Implementation
 │   ├── grid.js                 # 50×50 bathymetric grid, exact continuous clearance, Port M & N
 │   ├── ship.js                 # Ship Domain SS = L * B * D, ASV hydrodynamics, stopping distance
 │   ├── ais.js                  # Live AIS Cargo & Mini Ship traffic, lookahead bounce, CPA/TCPA
@@ -201,9 +220,11 @@ NavPilot/
 │   ├── dynamic.js              # Dynamic hazard manager and real-time Path B avoidance rerouting
 │   ├── mapImporter.js          # Offline image & JSON map auto-recognizer with live calibration
 │   ├── renderer.js             # 500×500 high-DPI canvas renderer with live algorithm animations
-│   └── main.js                 # Application bus, entity builder, telemetry, and benchmark runner
-└── python/                     # Python Implementation (Same 3-Stage Architecture)
-    ├── requirements.txt        # Python dependencies (numpy, matplotlib, pillow)
+│   ├── liveRouter.js           # Dashboard 2: OpenFreeMap + OpenSeaMap + live routing & AIS engine
+│   └── main.js                 # Dashboard 1 application bus, entity builder & benchmark runner
+└── python/                     # Python Architecture & Live Engine
+    ├── requirements.txt        # Python dependencies (numpy, matplotlib, fastapi, searoute, etc.)
+    ├── live_engine.py          # Global 3-stage Searoute + RRT* + SMSO + Infoplaza + MST + AISStream engine
     ├── grid.py                 # Bathymetric grid with EDT, exact clearance, presets & image loader
     ├── ship.py                 # CargoASV model and Ship Domain SS = L * B * D
     ├── ais.py                  # Live AIS traffic broadcasting & CPA/TCPA checks

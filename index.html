@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NavPilot - Three-Stage Hybrid Cargo Ship Path-Planning Simulator</title>
+  <title>NavPilot - Three-Stage Hybrid Cargo Ship Path-Planning & Live Ocean Routing</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,9 +14,20 @@
       <div class="brand-icon">🚢</div>
       <div>
         <h1 class="app-title">NavPilot: Three-Stage Hybrid Path-Planning Architecture</h1>
-        <p class="app-subtitle">Algorithm 1: A* Global ➔ Algorithm 2: RRT* Kinematic ➔ Algorithm 3: Somersault Monkey Search ➔ Optimal Collision-Free ASV Navigation</p>
+        <p class="app-subtitle">Algorithm 1: A* / Searoute ➔ Algorithm 2: RRT* Kinematic ➔ Algorithm 3: Somersault Monkey Search ➔ Optimal ASV Navigation</p>
       </div>
     </div>
+
+    <!-- Dual-Dashboard Mode Switcher -->
+    <div class="dashboard-switcher" role="tablist" aria-label="NavPilot Dashboards">
+      <button id="tabDashboard1" class="dash-tab active" type="button" role="tab" aria-selected="true" data-tab="dash1">
+        🧪 Dashboard 1: Grid Simulator
+      </button>
+      <button id="tabDashboard2" class="dash-tab" type="button" role="tab" aria-selected="false" data-tab="dash2">
+        🌍 Dashboard 2: Live Ocean Routing
+      </button>
+    </div>
+
     <div class="header-status-group">
       <div class="status-pill">
         <span class="status-indicator" id="engineStatusDot"></span>
@@ -30,6 +42,10 @@
     </div>
   </header>
 
+  <!-- ====================================================================== -->
+  <!-- DASHBOARD 1: 50x50 GRID SANDBOX SIMULATOR (Original Simulator Intact)  -->
+  <!-- ====================================================================== -->
+  <div id="dashboard1View" class="dashboard-view active">
   <!-- Main 3-Column Layout -->
   <main class="main-layout">
     <!-- Column 1: Controls, Map Importer, Entity Builder & Three-Stage Pipeline -->
@@ -492,8 +508,407 @@
       </div>
     </section>
   </main>
+  </div> <!-- End dashboard1View -->
 
-  <!-- Modular Scripts (No External Dependencies) -->
+  <!-- ====================================================================== -->
+  <!-- DASHBOARD 2: LIVE GLOBAL OCEAN ROUTING (Real Maps, Weather & AIS)      -->
+  <!-- ====================================================================== -->
+  <div id="dashboard2View" class="dashboard-view">
+    <main class="live-main-layout">
+      <!-- Live Column 1: Route Planner, Origin/Dest, Map Plot Tools, Weather & Vessel Config -->
+      <section class="controls-column">
+        <!-- Live Voyage Execution Controls -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🌍 Live Ocean Navigation Controls</span>
+            <span class="speed-badge" id="liveSpeedBadge">240x</span>
+          </div>
+          <div class="panel-body">
+            <div class="sim-actions-grid">
+              <button id="btnLiveSail" class="btn btn-primary" type="button">▶ Sail Live</button>
+              <button id="btnLivePause" class="btn" type="button">⏸ Pause</button>
+              <button id="btnLiveReset" class="btn" type="button">🔄 Reset</button>
+            </div>
+
+            <div class="form-group">
+              <label for="liveSpeedSlider">Ocean Playback Speed</label>
+              <div class="slider-container">
+                <input type="range" id="liveSpeedSlider" min="10" max="2000" step="10" value="240">
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1.3fr 1fr; gap: 6px; margin-top: 6px;">
+              <button id="btnLiveCalcRoute" class="btn" type="button" style="background-color: var(--color-sand); border-color: var(--border-strong);">
+                ⚡ Calc Whole Route
+              </button>
+              <button id="btnLiveFetchWeather" class="btn" type="button" style="background-color: var(--color-sand);">
+                ⛈ Storms &amp; Wx
+              </button>
+            </div>
+
+            <div class="form-group" style="margin-top: 7px;">
+              <label for="liveWatchRadius">Blue Circle Watch Domain Radius</label>
+              <select id="liveWatchRadius" class="form-control">
+                <option value="8">Coastal / Strait Watch (8 NM Circle)</option>
+                <option value="25" selected>Ocean Watch Domain (25 NM Circle)</option>
+                <option value="60">Wide Storm / Fleet Shield (60 NM Circle)</option>
+                <option value="2">Port Approach Tight (2 NM Circle)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Origin Location A & Destination B + Map Click Plotting -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>📍 Route Locations &amp; Map Plotting</span>
+            <button id="btnLiveClearHazards" class="btn btn-clear-all" type="button" title="Clear plotted hazards and custom ships">🗑 Clear Plot</button>
+          </div>
+          <div class="panel-body">
+            <div class="form-group">
+              <label for="livePresetCorridor">Quick Maritime Corridors</label>
+              <select id="livePresetCorridor" class="form-control">
+                <option value="mumbai_rotterdam" selected>Mumbai ➔ Rotterdam (Suez Corridor · 8,449 NM)</option>
+                <option value="singapore_tokyo">Singapore ➔ Tokyo (South China Sea)</option>
+                <option value="singapore_strait">Singapore Strait Local (High Live AIS Traffic)</option>
+                <option value="english_channel">Dover ➔ Rotterdam (English Channel AIS)</option>
+                <option value="rotterdam_ny">Rotterdam ➔ New York (North Atlantic)</option>
+                <option value="shanghai_la">Shanghai ➔ Los Angeles (Trans-Pacific)</option>
+                <option value="custom">Custom Coordinates / Map Clicks</option>
+              </select>
+            </div>
+
+            <datalist id="livePortList"></datalist>
+
+            <div class="form-group">
+              <label for="liveOriginInput">Location A (Start Port / Coords)</label>
+              <div style="display: grid; grid-template-columns: 1fr auto; gap: 4px;">
+                <input type="text" id="liveOriginInput" list="livePortList" value="Mumbai (JNPT)" placeholder="Search port or lat,lon">
+                <button id="btnPickOrigin" class="btn" type="button" title="Click on map to place Location A">📍 Map</button>
+              </div>
+              <div class="live-coord-sub" id="liveOriginCoordsLbl">18.9480° N, 72.8350° E</div>
+            </div>
+
+            <div class="form-group">
+              <label for="liveDestInput">Destination B (Arrival Port / Coords)</label>
+              <div style="display: grid; grid-template-columns: 1fr auto; gap: 4px;">
+                <input type="text" id="liveDestInput" list="livePortList" value="Rotterdam" placeholder="Search port or lat,lon">
+                <button id="btnPickDest" class="btn" type="button" title="Click on map to place Destination B">🎯 Map</button>
+              </div>
+              <div class="live-coord-sub" id="liveDestCoordsLbl">51.9040° N, 4.4420° E</div>
+            </div>
+
+            <!-- Interactive Map Click Tools -->
+            <label style="display:block; font-size:9.5px; font-weight:700; color:var(--text-secondary); margin: 6px 0 3px;">CLICK MAP MODE</label>
+            <div class="tool-grid">
+              <button id="liveToolPan" class="btn active" type="button">🖐 Pan / Inspect</button>
+              <button id="liveToolWeather" class="btn" type="button">🌊 Weather Check</button>
+              <button id="liveToolOrigin" class="btn" type="button">🚩 Set Location A</button>
+              <button id="liveToolDest" class="btn" type="button">🎯 Set Dest B</button>
+              <button id="liveToolPlotShip" class="btn" type="button">🚢 Plot Own Ship</button>
+              <button id="liveToolPlotTraffic" class="btn" type="button">🛥 Add Traffic Ship</button>
+              <button id="liveToolAddHazard" class="btn" type="button" style="grid-column: 1 / -1;">⛈ Place Ocean Hazard / No-Go Zone</button>
+            </div>
+
+            <!-- Track Real Live AIS Ship by Name / MMSI -->
+            <div style="border-top: 1px solid var(--color-sky); padding-top: 6px; margin-top: 6px;">
+              <label for="liveVesselSearchInput" style="display:block; font-size:9.5px; font-weight:700; color:var(--text-secondary); margin-bottom:2px;">PLOT REAL VESSEL ON MAP (NAME / MMSI)</label>
+              <div style="display: grid; grid-template-columns: 1fr auto; gap: 4px;">
+                <input type="text" id="liveVesselSearchInput" placeholder="e.g. MAERSK, MSC, PACIFIC">
+                <button id="btnLiveSearchVessel" class="btn" type="button">🔍 Plot</button>
+              </div>
+            </div>
+
+            <!-- Canal & Strait Restrictions -->
+            <div style="border-top: 1px solid var(--color-sky); padding-top: 6px; margin-top: 6px;">
+              <label style="display:block; font-size:9.5px; font-weight:700; color:var(--text-secondary); margin-bottom:3px;">SEAROUTE PASSAGE RESTRICTIONS</label>
+              <div class="layer-toggles-grid">
+                <label class="layer-toggle-label"><input type="checkbox" class="live-restrict-chk" value="northwest" checked><span>Avoid NW Pass</span></label>
+                <label class="layer-toggle-label"><input type="checkbox" class="live-restrict-chk" value="suez"><span>Avoid Suez</span></label>
+                <label class="layer-toggle-label"><input type="checkbox" class="live-restrict-chk" value="panama"><span>Avoid Panama</span></label>
+                <label class="layer-toggle-label"><input type="checkbox" class="live-restrict-chk" value="ormuz"><span>Avoid Hormuz</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Map Layers & Live Data API Providers -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🗺️ Map Layers &amp; Live Data Feeds</span>
+            <button id="btnLiveSyncVessels" class="btn" type="button" style="padding: 2px 6px; font-size: 9px;" title="Fetch vessels in viewport from MyShipTracking + AISStream">🔄 Scan Ships</button>
+          </div>
+          <div class="panel-body">
+            <div class="form-group">
+              <label for="liveMapStyleSelect">OpenFreeMap Vector Style</label>
+              <select id="liveMapStyleSelect" class="form-control">
+                <option value="https://tiles.openfreemap.org/styles/liberty" selected>OpenFreeMap Liberty (Nautical Light)</option>
+                <option value="https://tiles.openfreemap.org/styles/bright">OpenFreeMap Bright</option>
+                <option value="https://tiles.openfreemap.org/styles/positron">OpenFreeMap Positron (Clean Blue)</option>
+              </select>
+            </div>
+
+            <div class="layer-toggles-grid">
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveSeamarks" checked><span>OpenSeaMap Marks</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveStage1" checked><span>Stage 1 (Searoute)</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveStage2" checked><span>Stage 2 (RRT*)</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveStage3" checked><span>Stage 3 (SMSO Opt)</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveDomain" checked><span>Blue Circle (SS)</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveAisLayer" checked><span>AISStream Ships</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveUseInfoplaza" checked><span>Infoplaza ECMWF</span></label>
+              <label class="layer-toggle-label"><input type="checkbox" id="chkLiveUseMst"><span>Include MST Scan</span></label>
+            </div>
+
+            <!-- Live API Status Badges -->
+            <div class="api-status-grid" id="liveApiBadges">
+              <span class="api-chip" id="chipApiProxy">Backend: Connecting...</span>
+              <span class="api-chip" id="chipApiAis">AISStream: —</span>
+              <span class="api-chip" id="chipApiInfoplaza">Infoplaza: —</span>
+              <span class="api-chip" id="chipApiMst">MyShipTracking: —</span>
+              <span class="api-chip" id="chipApiOpenMeteo">Open-Meteo: Ready</span>
+              <span class="api-chip" id="chipApiSearoute">Searoute + OSM: Ready</span>
+            </div>
+
+            <!-- Collapsible Optional API Credentials Override -->
+            <details class="api-keys-details">
+              <summary>🔑 API Keys &amp; Proxy Credentials (.env)</summary>
+              <div style="margin-top:6px; display:grid; gap:4px;">
+                <input type="password" id="cfgInfoplazaKey" class="form-control" placeholder="Infoplaza X-API-Key (loaded from .env)">
+                <input type="password" id="cfgMstKey" class="form-control" placeholder="MyShipTracking API Key (loaded from .env)">
+                <input type="password" id="cfgMstSecret" class="form-control" placeholder="MyShipTracking Secret (loaded from .env)">
+                <input type="password" id="cfgAisKey" class="form-control" placeholder="AISStream API Key (loaded from .env)">
+                <button id="btnSaveApiKeys" class="btn" type="button" style="width:100%;">💾 Update Runtime Keys</button>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Own Vessel Specs (Live Ocean Mode) -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🚢 Own Vessel Specs (SS = L × B × D)</span>
+            <span class="speed-badge" id="liveDomainVolBadge">76.8k m³</span>
+          </div>
+          <div class="panel-body">
+            <div class="param-grid">
+              <div class="param-item">
+                <label for="liveParamLength">Length L (m)</label>
+                <input type="number" id="liveParamLength" value="200" min="50" max="450" step="10">
+              </div>
+              <div class="param-item">
+                <label for="liveParamBeam">Beam B (m)</label>
+                <input type="number" id="liveParamBeam" value="32" min="10" max="70" step="2">
+              </div>
+              <div class="param-item">
+                <label for="liveParamDraft">Draft D (m)</label>
+                <input type="number" id="liveParamDraft" value="12" min="4" max="25" step="0.5">
+              </div>
+              <div class="param-item">
+                <label for="liveParamSpeed">Cruise Speed (kn)</label>
+                <input type="number" id="liveParamSpeed" value="18" min="5" max="32" step="1">
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Column 2: Interactive Global Map + Point Weather Inspector + Route Telemetry -->
+      <section class="canvas-column live-map-column">
+        <div class="live-map-wrapper">
+          <div class="live-map-header-bar">
+            <span id="liveMapTitle">🌍 Live Ocean Chart: OpenFreeMap + OpenSeaMap + Searoute</span>
+            <span id="liveAisStreamCounter" class="speed-badge" style="min-width:auto; padding:2px 8px;">AIS: Connecting...</span>
+          </div>
+
+          <div class="live-map-stage">
+            <div id="liveMapContainer"></div>
+
+            <!-- Floating Disturbance Alert Banner (Blue Circle Triggered) -->
+            <div id="liveDisturbanceBanner" class="live-alert-banner" style="display:none;"></div>
+
+            <!-- Floating Map Route Legend -->
+            <div class="live-floating-legend">
+              <span><i style="background:#D97706;"></i> Stage 1 Searoute</span>
+              <span><i style="background:#0284C7;"></i> Stage 2 RRT*</span>
+              <span><i style="background:#39A7FF;"></i> Stage 3 SMSO Opt</span>
+              <span><i style="background:#15803D;"></i> Path B Avoidance</span>
+              <span><i style="background:#DC2626;"></i> Hazard / Alert</span>
+            </div>
+
+            <!-- Floating Clicked Point / Route Weather Card -->
+            <div id="liveWeatherPopupCard" class="live-weather-popup" style="display:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
+                <strong id="lwTitle">🌊 Marine Weather Point</strong>
+                <button id="btnCloseWeatherPopup" type="button" class="btn-del-row">✖</button>
+              </div>
+              <div id="lwBody" style="font-size:9.5px; line-height:1.4;">—</div>
+            </div>
+          </div>
+
+          <div class="live-map-footer-bar">
+            <span id="liveMapModeHint">Mode: Pan &amp; Click Ships/Waypoints | Use tools on left to plot</span>
+            <span id="liveCursorCoords">Cursor: — , —</span>
+          </div>
+        </div>
+
+        <!-- Live Ocean Telemetry Card -->
+        <div class="panel-card" style="margin-top: 12px;">
+          <div class="panel-header">
+            <span>📡 Live Ocean Navigation &amp; Optimal Route Telemetry</span>
+            <span style="font-size: 10px; color: var(--text-secondary);" id="liveRouteBadge">Ready</span>
+          </div>
+          <div class="panel-body">
+            <div class="stats-grid live-stats-grid">
+              <div class="stat-box">
+                <div class="stat-label">Optimal Stage</div>
+                <div class="stat-value" id="liveStatAlg">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Total Distance</div>
+                <div class="stat-value" id="liveStatDist">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Voyage Time (ETA)</div>
+                <div class="stat-value" id="liveStatETA">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Smoothness (Turn)</div>
+                <div class="stat-value" id="liveStatTurn">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Max Wave Along Path</div>
+                <div class="stat-value" id="liveStatWave">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Energy Drag Index</div>
+                <div class="stat-value" id="liveStatEnergy">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Ships In Corridor</div>
+                <div class="stat-value" id="liveStatShips">—</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Own Ship Speed</div>
+                <div class="stat-value" id="liveStatSpeed">0.0 kn</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Live Reroutes (Path B)</div>
+                <div class="stat-value" id="liveStatReplans">0</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">Active Storms / Hazards</div>
+                <div class="stat-value" id="liveStatHazards">0</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Column 3: Marine Weather Along Route, Live Ships in Path, Comparison, Log -->
+      <section class="info-column">
+        <!-- Marine Weather Along Path Table (Open-Meteo + Infoplaza) -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🌊 Marine Weather Along Path (Open-Meteo + Infoplaza)</span>
+            <span class="speed-badge" id="liveWeatherSourceBadge">—</span>
+          </div>
+          <div class="panel-body" style="padding: 5px;">
+            <div class="ais-table-container" style="max-height: 155px;">
+              <table class="ais-table">
+                <thead>
+                  <tr>
+                    <th>WP</th>
+                    <th>Pos</th>
+                    <th>Wave</th>
+                    <th>Swell</th>
+                    <th>Wind</th>
+                    <th>Cur</th>
+                    <th>Sea State</th>
+                  </tr>
+                </thead>
+                <tbody id="liveWeatherTbody">
+                  <tr><td colspan="7" style="text-align:center; padding:8px; color:var(--text-muted);">Calculate route to load live wave, swell, wind &amp; ocean currents.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Ships in Route Corridor (AISStream + MyShipTracking) -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🚢 Ships in Path (<span id="liveCorridorShipCount">0</span>)</span>
+            <span style="font-size:9px; color:var(--text-secondary);">AISStream + MyShipTracking</span>
+          </div>
+          <div class="panel-body" style="padding: 5px;">
+            <div class="ais-table-container" style="max-height: 155px;">
+              <table class="ais-table">
+                <thead>
+                  <tr>
+                    <th>Vessel</th>
+                    <th>Src</th>
+                    <th>SOG</th>
+                    <th>COG</th>
+                    <th>Path Dist</th>
+                    <th>Risk</th>
+                    <th>Map</th>
+                  </tr>
+                </thead>
+                <tbody id="liveShipsTbody">
+                  <tr><td colspan="7" style="text-align:center; padding:8px; color:var(--text-muted);">Waiting for live AIS stream or route scan...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3-Algorithm Live Ocean Comparison Table -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>📊 Live 3-Algorithm Ocean Route Comparison</span>
+          </div>
+          <div class="panel-body" style="padding: 5px;">
+            <div class="table-responsive">
+              <table class="comparison-table">
+                <thead>
+                  <tr>
+                    <th>Algorithm</th>
+                    <th>Time</th>
+                    <th>Dist (NM)</th>
+                    <th>Turn</th>
+                    <th>Max H_s</th>
+                    <th>Hits</th>
+                    <th>Rank</th>
+                  </tr>
+                </thead>
+                <tbody id="liveComparisonTbody">
+                  <tr><td colspan="7" style="text-align:center; padding:8px; color:var(--text-muted);">Click <strong>⚡ Calc Whole Route</strong> to benchmark all 3 stages on Earth oceans.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Navigation & API Event Log -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span>🖥 Live Ocean Navigation &amp; API Log</span>
+            <button id="btnLiveClearLog" class="btn" type="button" style="padding: 2px 6px; font-size: 9.5px;">Clear</button>
+          </div>
+          <div class="panel-body">
+            <div class="log-container">
+              <ul id="liveEventLogList" class="event-log-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div> <!-- End dashboard2View -->
+
+  <!-- MapLibre GL JS (for OpenFreeMap + OpenSeaMap live ocean chart) -->
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- Modular Scripts (Dashboard 1 + Dashboard 2) -->
   <script src="js/grid.js"></script>
   <script src="js/ship.js"></script>
   <script src="js/ais.js"></script>
@@ -506,5 +921,6 @@
   <script src="js/mapImporter.js"></script>
   <script src="js/renderer.js"></script>
   <script src="js/main.js"></script>
+  <script src="js/liveRouter.js"></script>
 </body>
 </html>
