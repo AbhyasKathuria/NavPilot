@@ -726,6 +726,12 @@
             <!-- Floating Disturbance Alert Banner (Blue Circle Triggered) -->
             <div id="liveDisturbanceBanner" class="live-alert-banner" style="display:none;"></div>
 
+            <!-- Floating Offline Proxy Notice Banner (with 1-Click Reconnect) -->
+            <div id="liveOfflineBanner" class="live-offline-banner" style="display:none;">
+              <span>⚠️ <strong>Live AIS Ships &amp; Searoute Server Offline</strong> — Run <code>start.bat</code> (or <code>python server.py</code>) to stream live ships globally.</span>
+              <button id="btnLiveRetryBackend" type="button" class="btn" style="padding:2px 8px; font-size:9.5px; background:#FFFFFF;">🔄 Reconnect</button>
+            </div>
+
             <!-- Floating Map Route Legend -->
             <div class="live-floating-legend">
               <span><i style="background:#D97706;"></i> Stage 1 Searoute</span>

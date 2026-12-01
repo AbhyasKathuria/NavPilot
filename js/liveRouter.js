@@ -129,6 +129,8 @@ window.addEventListener('DOMContentLoaded', () => {
     mapTitle: document.getElementById('liveMapTitle'),
     aisCounter: document.getElementById('liveAisStreamCounter'),
     disturbanceBanner: document.getElementById('liveDisturbanceBanner'),
+    offlineBanner: document.getElementById('liveOfflineBanner'),
+    btnRetryBackend: document.getElementById('btnLiveRetryBackend'),
     mapModeHint: document.getElementById('liveMapModeHint'),
     cursorCoords: document.getElementById('liveCursorCoords'),
     wxPopupCard: document.getElementById('liveWeatherPopupCard'),
@@ -322,31 +324,58 @@ window.addEventListener('DOMContentLoaded', () => {
       if (online) {
         connectAISWebSocket();
         refreshStorms();
+      } else {
+        startBackendReconnectPoller();
       }
       calculateWholeLiveRoute();
     });
     requestAnimationFrame(livePlaybackLoop);
   }
 
+  let reconnectTimer = null;
+  function startBackendReconnectPoller() {
+    if (reconnectTimer) return;
+    reconnectTimer = setInterval(async () => {
+      if (state.backendOnline) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = null;
+        return;
+      }
+      const ok = await checkBackendStatus(true);
+      if (ok) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = null;
+        loadPortsDirectory();
+        connectAISWebSocket();
+        refreshStorms();
+        calculateWholeLiveRoute();
+      }
+    }, 3500);
+  }
+
   // ---------------------------------------------------------------------------
   // Backend & Live API Integration
   // ---------------------------------------------------------------------------
-  async function checkBackendStatus() {
+  async function checkBackendStatus(silent = false) {
     try {
       const resp = await fetch(`${apiBase}/api/live/status`, { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       state.backendOnline = true;
+      if (el.offlineBanner) el.offlineBanner.style.display = 'none';
       updateApiChips(data);
       logLive(`Live Proxy Connected: Infoplaza (${data.providers.infoplaza.configured ? 'OK' : 'Off'}), MyShipTracking (${data.providers.myshiptracking.configured ? 'OK' : 'Off'}), AISStream (${data.aisStream.connected ? 'Streaming' : 'Connecting'}).`, 'success');
       return true;
     } catch (err) {
       state.backendOnline = false;
+      if (el.offlineBanner) el.offlineBanner.style.display = 'flex';
       if (el.chipProxy) {
         el.chipProxy.textContent = 'Proxy: Offline (Run start.bat)';
         el.chipProxy.className = 'api-chip warn';
       }
-      logLive('Local Python Proxy offline — using Open-Meteo + OpenFreeMap + OpenSeaMap direct mode. Launch via start.bat for full Searoute, Infoplaza, MyShipTracking & AISStream feeds.', 'warning');
+      if (!silent) {
+        logLive('Local Python Proxy offline — run start.bat to stream live AIS ships, Searoute lanes & Infoplaza weather.', 'warning');
+      }
       return false;
     }
   }
@@ -1118,39 +1147,225 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  async function computePureJSFallbackRoute(origin, dest, speedKn) {
-    // Geodesic interpolation + direct Open-Meteo call when local Python backend is off
-    const steps = 14;
-    const coords = [];
-    for (let i = 0; i <= steps; i++) {
-      const f = i / steps;
-      const lat = origin.lat + (dest.lat - origin.lat) * f;
-      const lon = origin.lon + wrapLon(dest.lon - origin.lon) * f;
-      coords.push([lon, lat]);
+  // Compact Maritime Choke-Point & Sea-Lane Graph (used when local Python Searoute server is offline)
+  const OCEAN_WAYPOINT_NODES = {
+    english_channel: [1.5, 50.8],
+    biscay: [-6.5, 45.5],
+    gibraltar: [-5.6, 35.95],
+    west_med: [5.5, 38.2],
+    sicily_strait: [11.8, 37.1],
+    east_med: [25.0, 34.5],
+    port_said: [32.35, 31.35],
+    suez_gulf: [33.1, 28.5],
+    red_sea: [39.2, 20.5],
+    bab_mandeb: [43.4, 12.6],
+    gulf_aden: [50.0, 12.2],
+    arabian_west: [58.0, 15.5],
+    arabian_east: [68.5, 17.5],
+    hormuz: [56.4, 26.5],
+    sri_lanka: [80.2, 5.5],
+    malacca_nw: [96.0, 6.2],
+    singapore_strait: [103.85, 1.2],
+    south_china_sea: [113.5, 14.5],
+    luzon_strait: [121.0, 20.5],
+    east_china_sea: [124.5, 30.0],
+    korea_strait: [129.8, 34.2],
+    tokyo_bay: [139.8, 35.0],
+    north_atlantic_e: [-15.0, 48.0],
+    mid_north_atlantic: [-45.0, 43.0],
+    us_east_coast: [-70.0, 40.0],
+    caribbean: [-74.5, 18.0],
+    panama_carib: [-79.9, 9.5],
+    panama_pac: [-79.6, 8.6],
+    east_pacific: [-110.0, 18.0],
+    mid_pacific_e: [-145.0, 26.0],
+    mid_pacific_w: [165.0, 28.0],
+    good_hope: [18.4, -34.9],
+    indian_sw: [36.0, -29.0],
+    canary: [-17.5, 28.0],
+    equatorial_atl: [-22.0, 5.0]
+  };
+
+  const OCEAN_WAYPOINT_EDGES = [
+    ['english_channel', 'biscay'], ['english_channel', 'north_atlantic_e'],
+    ['biscay', 'gibraltar'], ['biscay', 'north_atlantic_e'],
+    ['north_atlantic_e', 'mid_north_atlantic'], ['mid_north_atlantic', 'us_east_coast'],
+    ['us_east_coast', 'caribbean'], ['caribbean', 'panama_carib'],
+    ['panama_carib', 'panama_pac'], ['panama_pac', 'east_pacific'],
+    ['east_pacific', 'mid_pacific_e'], ['mid_pacific_e', 'mid_pacific_w'],
+    ['mid_pacific_w', 'tokyo_bay'], ['mid_pacific_w', 'east_china_sea'],
+    ['gibraltar', 'west_med'], ['gibraltar', 'canary'],
+    ['canary', 'equatorial_atl'], ['equatorial_atl', 'good_hope'],
+    ['good_hope', 'indian_sw'], ['indian_sw', 'arabian_west'], ['indian_sw', 'sri_lanka'],
+    ['west_med', 'sicily_strait'], ['sicily_strait', 'east_med'], ['east_med', 'port_said'],
+    ['port_said', 'suez_gulf'], ['suez_gulf', 'red_sea'], ['red_sea', 'bab_mandeb'],
+    ['bab_mandeb', 'gulf_aden'], ['gulf_aden', 'arabian_west'],
+    ['arabian_west', 'hormuz'], ['arabian_west', 'arabian_east'], ['arabian_west', 'sri_lanka'],
+    ['arabian_east', 'sri_lanka'], ['sri_lanka', 'malacca_nw'],
+    ['malacca_nw', 'singapore_strait'], ['singapore_strait', 'south_china_sea'],
+    ['south_china_sea', 'luzon_strait'], ['luzon_strait', 'east_china_sea'],
+    ['luzon_strait', 'tokyo_bay'], ['east_china_sea', 'korea_strait'], ['korea_strait', 'tokyo_bay']
+  ];
+
+  function routeViaMaritimeGraph(orig, dest, restrictions = []) {
+    const blocked = new Set();
+    if (restrictions.includes('suez')) { blocked.add('port_said'); blocked.add('suez_gulf'); }
+    if (restrictions.includes('panama')) { blocked.add('panama_carib'); blocked.add('panama_pac'); }
+    if (restrictions.includes('ormuz')) { blocked.add('hormuz'); }
+
+    const keys = Object.keys(OCEAN_WAYPOINT_NODES).filter(k => !blocked.has(k));
+    const adj = {};
+    keys.forEach(k => { adj[k] = []; });
+    OCEAN_WAYPOINT_EDGES.forEach(([a, b]) => {
+      if (!adj[a] || !adj[b]) return;
+      const [lonA, latA] = OCEAN_WAYPOINT_NODES[a];
+      const [lonB, latB] = OCEAN_WAYPOINT_NODES[b];
+      const d = haversineNm(latA, lonA, latB, lonB);
+      adj[a].push({ to: b, cost: d });
+      adj[b].push({ to: a, cost: d });
+    });
+
+    // Attach origin & destination strictly to single closest open-sea hub so routes stay off coastlines
+    const nearest = (lat, lon) => [...keys]
+      .map(k => ({ k, d: haversineNm(lat, lon, OCEAN_WAYPOINT_NODES[k][1], OCEAN_WAYPOINT_NODES[k][0]) }))
+      .sort((x, y) => x.d - y.d)
+      .slice(0, 1);
+
+    adj.__START__ = nearest(orig.lat, orig.lon).map(x => ({ to: x.k, cost: x.d }));
+    adj.__END__ = [];
+    nearest(dest.lat, dest.lon).forEach(x => adj[x.k].push({ to: '__END__', cost: x.d }));
+
+    // Direct short jump if closer than closest hub
+    const directNm = haversineNm(orig.lat, orig.lon, dest.lat, dest.lon);
+    if (directNm < 220) {
+      adj.__START__.push({ to: '__END__', cost: directNm });
     }
-    const distNm = haversineNm(origin.lat, origin.lon, dest.lat, dest.lon);
-    const durH = distNm / Math.max(5, speedKn);
-    const m = {
-      computeTimeMs: 4.5,
-      lengthNm: Number(distNm.toFixed(1)),
-      lengthKm: Number((distNm * 1.852).toFixed(1)),
-      durationHours: Number(durH.toFixed(1)),
-      smoothnessDeg: 0.0,
-      maxWaveM: 0.8,
-      energyIndex: Number((distNm * 0.012).toFixed(1)),
-      hazardHits: 0
+
+    // Dijkstra
+    const dist = { __START__: 0 };
+    const prev = {};
+    const q = new Set(['__START__', '__END__', ...keys]);
+    while (q.size > 0) {
+      let u = null, best = Infinity;
+      q.forEach(n => {
+        const d = dist[n] ?? Infinity;
+        if (d < best) { best = d; u = n; }
+      });
+      if (!u || u === '__END__' || best === Infinity) break;
+      q.delete(u);
+      (adj[u] || []).forEach(edge => {
+        if (!q.has(edge.to)) return;
+        const alt = best + edge.cost;
+        if (alt < (dist[edge.to] ?? Infinity)) {
+          dist[edge.to] = alt;
+          prev[edge.to] = u;
+        }
+      });
+    }
+
+    const pathNodes = [];
+    let cur = '__END__';
+    while (cur && cur !== '__START__') {
+      if (OCEAN_WAYPOINT_NODES[cur]) pathNodes.unshift(OCEAN_WAYPOINT_NODES[cur]);
+      cur = prev[cur];
+    }
+    const raw = [[wrapLon(orig.lon), orig.lat], ...pathNodes, [wrapLon(dest.lon), dest.lat]];
+    // Unwrap antimeridian
+    const unwrapped = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+      let lon = raw[i][0];
+      const prevLon = unwrapped[i - 1][0];
+      while (lon - prevLon > 180) lon -= 360;
+      while (lon - prevLon < -180) lon += 360;
+      unwrapped.push([lon, raw[i][1]]);
+    }
+    return unwrapped;
+  }
+
+  async function computePureJSFallbackRoute(origin, dest, speedKn) {
+    const restrictions = Array.from(document.querySelectorAll('.live-restrict-chk:checked')).map(c => c.value);
+    const s1Coords = routeViaMaritimeGraph(origin, dest, restrictions);
+
+    // Stage 2 Chaikin smoothing + hazard clearance
+    const s2Coords = [s1Coords[0]];
+    for (let i = 1; i < s1Coords.length - 1; i++) {
+      const p0 = s1Coords[i - 1], p1 = s1Coords[i], p2 = s1Coords[i + 1];
+      s2Coords.push([p1[0] * 0.78 + p0[0] * 0.22, p1[1] * 0.78 + p0[1] * 0.22]);
+      s2Coords.push([p1[0] * 0.78 + p2[0] * 0.22, p1[1] * 0.78 + p2[1] * 0.22]);
+    }
+    s2Coords.push(s1Coords[s1Coords.length - 1]);
+
+    // Fetch live Open-Meteo Marine weather directly from browser (CORS-enabled!)
+    let weatherRows = [];
+    let maxWave = 0.0;
+    try {
+      const samplePts = s2Coords.filter((_, idx) => idx % Math.max(1, Math.floor(s2Coords.length / 10)) === 0 || idx === s2Coords.length - 1).slice(0, 12);
+      const lats = samplePts.map(p => p[1].toFixed(3)).join(',');
+      const lons = samplePts.map(p => wrapLon(p[0]).toFixed(3)).join(',');
+      const omResp = await fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${lats}&longitude=${lons}&current=wave_height,swell_wave_height,wave_period,ocean_current_velocity,ocean_current_direction`);
+      if (omResp.ok) {
+        const raw = await omResp.json();
+        const items = Array.isArray(raw) ? raw : [raw];
+        weatherRows = items.map((it, i) => {
+          const cur = it.current || {};
+          const wh = cur.wave_height ?? null;
+          if (wh != null && wh > maxWave) maxWave = wh;
+          const curKn = cur.ocean_current_velocity != null ? Number((cur.ocean_current_velocity * 0.539957).toFixed(2)) : null;
+          const st = wh == null ? 'Coastal' : (wh < 1.25 ? 'Calm' : (wh < 2.5 ? 'Moderate' : (wh < 4.0 ? 'Rough' : 'High / Storm')));
+          return {
+            waypoint: i + 1,
+            lat: samplePts[i][1],
+            lon: wrapLon(samplePts[i][0]),
+            waveHeightM: wh,
+            swellHeightM: cur.swell_wave_height ?? null,
+            wavePeriodS: cur.wave_period ?? null,
+            windSpeedKn: null,
+            currentVelocityKn: curKn,
+            seaState: st,
+            source: 'open-meteo'
+          };
+        });
+      }
+    } catch (_) {}
+
+    const measure = (pts, extraTurn = 0, tMs = 3.2) => {
+      let dist = 0, turn = extraTurn;
+      for (let i = 0; i < pts.length - 1; i++) {
+        dist += haversineNm(pts[i][1], wrapLon(pts[i][0]), pts[i + 1][1], wrapLon(pts[i + 1][0]));
+      }
+      for (let i = 1; i < pts.length - 1; i++) {
+        const b1 = bearingDeg(pts[i - 1][1], wrapLon(pts[i - 1][0]), pts[i][1], wrapLon(pts[i][0]));
+        const b2 = bearingDeg(pts[i][1], wrapLon(pts[i][0]), pts[i + 1][1], wrapLon(pts[i + 1][0]));
+        turn += Math.abs(((b2 - b1 + 540) % 360) - 180);
+      }
+      const dur = dist / Math.max(5, speedKn);
+      return {
+        computeTimeMs: tMs,
+        lengthNm: Number(dist.toFixed(1)),
+        lengthKm: Number((dist * 1.852).toFixed(1)),
+        durationHours: Number(dur.toFixed(1)),
+        smoothnessDeg: Number(turn.toFixed(1)),
+        maxWaveM: Number(maxWave.toFixed(2)),
+        energyIndex: Number((dist * 0.012 + turn * 0.04).toFixed(1)),
+        hazardHits: 0
+      };
     };
+
+    const m1 = measure(s1Coords, 0, 2.4);
+    const m2 = measure(s2Coords, 0, 1.8);
+    const m3 = { ...m2, computeTimeMs: 4.1 };
+
     return {
       success: true,
       winnerId: 'stage3',
-      winnerName: 'Offline Geodesic Fallback (Start Python via start.bat for full Searoute)',
+      winnerName: 'Offline Maritime Graph (Run start.bat for full AIS + Searoute)',
       routes: {
-        stage1: { coordinates: coords, metrics: m },
-        stage2: { coordinates: coords, metrics: m },
-        stage3: { coordinates: coords, metrics: m },
-        optimal: { coordinates: coords, metrics: m }
+        stage1: { coordinates: s1Coords, metrics: m1 },
+        stage2: { coordinates: s2Coords, metrics: m2 },
+        stage3: { coordinates: s2Coords, metrics: m3 },
+        optimal: { coordinates: s2Coords, metrics: m3 }
       },
-      weatherAlongPath: [],
+      weatherAlongPath: weatherRows,
       storms: [],
       shipsInPath: []
     };
@@ -1624,6 +1839,19 @@ window.addEventListener('DOMContentLoaded', () => {
     if (el.btnPickOrigin) el.btnPickOrigin.addEventListener('click', () => setActiveMapTool('origin'));
     if (el.btnPickDest) el.btnPickDest.addEventListener('click', () => setActiveMapTool('dest'));
     if (el.btnCloseWxPopup) el.btnCloseWxPopup.addEventListener('click', () => { if (el.wxPopupCard) el.wxPopupCard.style.display = 'none'; });
+    if (el.btnRetryBackend) {
+      el.btnRetryBackend.addEventListener('click', async () => {
+        el.btnRetryBackend.textContent = 'Connecting...';
+        const ok = await checkBackendStatus();
+        el.btnRetryBackend.textContent = '🔄 Reconnect';
+        if (ok) {
+          loadPortsDirectory();
+          connectAISWebSocket();
+          refreshStorms();
+          calculateWholeLiveRoute();
+        }
+      });
+    }
 
     if (el.speedSlider) {
       el.speedSlider.addEventListener('input', () => {

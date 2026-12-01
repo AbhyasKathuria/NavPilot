@@ -30,8 +30,21 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 import requests
-import searoute as sr
 from dotenv import load_dotenv
+
+_SR_MODULE = None
+_SR_LOCK = threading.Lock()
+
+
+def get_searoute():
+    """Lazy-loads searoute graph on demand so server binds port 8765 instantaneously."""
+    global _SR_MODULE
+    if _SR_MODULE is None:
+        with _SR_LOCK:
+            if _SR_MODULE is None:
+                import searoute as sr_mod
+                _SR_MODULE = sr_mod
+    return _SR_MODULE
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BASE_DIR / ".env"
@@ -1025,7 +1038,8 @@ class GlobalHybridRouter:
         # ----------------------------------------------------------------------
         t1_start = time.perf_counter()
         try:
-            sr_res = sr.searoute(
+            sr_mod = get_searoute()
+            sr_res = sr_mod.searoute(
                 [orig_lon, orig_lat],
                 [dest_lon, dest_lat],
                 units="nm",

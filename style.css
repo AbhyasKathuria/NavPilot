@@ -1099,6 +1099,27 @@ body {
   box-shadow: var(--shadow-md);
 }
 
+.live-offline-banner {
+  position: absolute;
+  bottom: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(94%, 560px);
+  z-index: 6;
+  background-color: rgba(255, 238, 217, 0.96);
+  border: 2px solid #D97706;
+  color: #78350F;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: var(--shadow-md);
+}
+
 .live-weather-popup {
   position: absolute;
   bottom: 12px;
