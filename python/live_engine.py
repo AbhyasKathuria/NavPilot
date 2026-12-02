@@ -28,9 +28,62 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import aiohttp
 import requests
 from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+MASK_PATH = BASE_DIR / "python" / "earth_ocean_mask.npz"
+
+
+class EarthOceanMask:
+    """Global 0.25-deg Natural Earth 50m + MARNET canal water-only verification grid."""
+
+    def __init__(self, path: Path = MASK_PATH):
+        if path.exists():
+            data = np.load(path)
+            self.water = data["water"].astype(bool)
+            self.step = float(data["step"][0])
+            self.rows, self.cols = self.water.shape
+        else:
+            self.step = 0.25
+            self.rows, self.cols = 720, 1440
+            self.water = np.ones((self.rows, self.cols), dtype=bool)
+
+    def is_water(self, lat: float, lon: float) -> bool:
+        c = int(((wrap_lon(lon) + 180.0) / self.step)) % self.cols
+        r = max(0, min(self.rows - 1, int((clamp_lat(lat) + 90.0) / self.step)))
+        return bool(self.water[r, c])
+
+    def snap_to_water(self, lat: float, lon: float, max_rings: int = 8) -> Tuple[float, float]:
+        if self.is_water(lat, lon):
+            return clamp_lat(lat), wrap_lon(lon)
+        for ring in range(1, max_rings + 1):
+            d = ring * self.step
+            for a in range(16):
+                ang = (a / 16.0) * 2.0 * math.pi
+                tlat = clamp_lat(lat + d * math.sin(ang))
+                tlon = wrap_lon(lon + d * math.cos(ang))
+                if self.is_water(tlat, tlon):
+                    return tlat, tlon
+        return clamp_lat(lat), wrap_lon(lon)
+
+    def water_line_of_sight(self, lat1: float, lon1: float, lat2: float, lon2: float, step_nm: float = 12.0) -> bool:
+        dist = haversine_nm(lat1, lon1, lat2, lon2)
+        if dist <= step_nm:
+            return self.is_water(lat1, lon1) and self.is_water(lat2, lon2)
+        steps = max(2, min(120, int(math.ceil(dist / step_nm))))
+        dlon = wrap_lon(lon2 - lon1)
+        dlat = lat2 - lat1
+        for k in range(steps + 1):
+            u = k / float(steps)
+            if not self.is_water(lat1 + dlat * u, wrap_lon(lon1 + dlon * u)):
+                return False
+        return True
+
+
+OCEAN_MASK = EarthOceanMask()
 
 _SR_MODULE = None
 _SR_LOCK = threading.Lock()
@@ -46,7 +99,6 @@ def get_searoute():
                 _SR_MODULE = sr_mod
     return _SR_MODULE
 
-BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BASE_DIR / ".env"
 CACHE_DIR = BASE_DIR / "live_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1016,8 +1068,8 @@ class GlobalHybridRouter:
     def compute_live_route(self, req: Dict[str, Any]) -> Dict[str, Any]:
         orig = req["origin"]
         dest = req["destination"]
-        orig_lat, orig_lon = clamp_lat(orig["lat"]), wrap_lon(orig["lon"])
-        dest_lat, dest_lon = clamp_lat(dest["lat"]), wrap_lon(dest["lon"])
+        orig_lat, orig_lon = OCEAN_MASK.snap_to_water(orig["lat"], orig["lon"])
+        dest_lat, dest_lon = OCEAN_MASK.snap_to_water(dest["lat"], dest["lon"])
 
         ship_cfg = req.get("ship") or {}
         length_m = float(ship_cfg.get("length", 200.0))
@@ -1135,13 +1187,13 @@ class GlobalHybridRouter:
                 opt_vessels.append(v)
         opt_vessels = opt_vessels[:12]
 
-        # Evaluate Stage 1 metrics
+        # Evaluate Stage 1, 2, 3 metrics & enforce Dashboard 1 Formulas
         s1_metrics = self._evaluate_ocean_candidate(
             stage1_coords, speed_knots, min_turn_r_m, om_weather, hazard_zones, opt_vessels
         )
 
         # ----------------------------------------------------------------------
-        # STAGE 2: GEODESIC RRT* KINEMATIC REFINEMENT (CURVATURE + HAZARD CLEARANCE)
+        # STAGE 2: GEODESIC RRT* KINEMATIC REFINEMENT (WATER-ONLY + R_MIN + HAZARDS)
         # ----------------------------------------------------------------------
         t2_start = time.perf_counter()
         stage2_coords = self._run_geodesic_rrt_star(
@@ -1153,7 +1205,7 @@ class GlobalHybridRouter:
         )
 
         # ----------------------------------------------------------------------
-        # STAGE 3: SOMERSAULT MONKEY SEARCH OCEAN OPTIMISATION (WEATHER + TRAFFIC)
+        # STAGE 3: SOMERSAULT MONKEY SEARCH (CLIMB -> WATCH-JUMP -> SOMERSAULT)
         # ----------------------------------------------------------------------
         t3_start = time.perf_counter()
         stage3_coords, sms_history = self._run_ocean_somersault_monkey(
@@ -1180,28 +1232,30 @@ class GlobalHybridRouter:
         # Rank vessels closest to the optimal route for the "Ships in Path" dashboard table
         ships_in_path = self._audit_vessels_along_route(corridor_vessels, stage3_coords)
 
-        # Select Verified Optimal Winner across all 3 stages
+        # Dashboard 1 Normalized Multi-Objective Candidate Selection Formula
         candidates = [
-            ("stage1", "1. Searoute Network (A*)", stage1_coords, s1_metrics, stage1_time_ms, len(stage1_coords)),
-            ("stage2", "2. Geodesic RRT* Kinematic", stage2_coords, s2_metrics, stage2_time_ms, len(stage2_coords) * 4),
-            ("stage3", "3. Somersault Monkey Optimal", stage3_coords, s3_metrics, stage3_time_ms, "8 pop"),
+            ("stage1", "1. A* Sea Network (Searoute)", stage1_coords, s1_metrics, stage1_time_ms, len(stage1_coords)),
+            ("stage2", "2. RRT* Kinematic Refinement", stage2_coords, s2_metrics, stage2_time_ms, len(stage2_coords) * 4),
+            ("stage3", "3. Somersault Monkey Search", stage3_coords, s3_metrics, stage3_time_ms, "8 pop"),
         ]
-        # Prefer zero-hazard route with lowest multi-objective cost
-        safe_candidates = [c for c in candidates if c[3]["hazardHits"] == 0]
-        pool = safe_candidates if safe_candidates else candidates
-        winner = min(pool, key=lambda c: c[3]["objectiveScore"])
-        winner_id, winner_name, best_coords = winner[0], winner[1], winner[2]
+        winner_id, winner_name, best_coords, winner_metrics = self._select_optimal_dashboard1(candidates)
+
+        # Compute Dashboard 1 Ship Domain (SS = L * B * D), Domain Radius & Stopping Distance formulas
+        ship_domain_vol = length_m * beam_m * draft_m
+        speed_ms = speed_knots * 0.514444
+        domain_radius_m = (beam_m / 2.0) + 15.0 + (displacement_t / 50000.0) * 12.0 + 8.0
+        stopping_dist_m = max(25.0, (displacement_t * 1000.0 * (speed_ms ** 2)) / (2.0 * (displacement_t * 1000.0 * 0.12 * 9.81)))
 
         # Build weather timeline with cumulative distance & ETA per leg
         weather_table = self._build_weather_timeline(stage3_coords, s3_sample_idxs, s3_weather, speed_knots)
-
-        ship_domain_vol = length_m * beam_m * draft_m
 
         return {
             "success": True,
             "winnerId": winner_id,
             "winnerName": winner_name,
             "shipDomainVolume": ship_domain_vol,
+            "domainRadiusMeters": round(domain_radius_m, 1),
+            "stoppingDistanceMeters": round(stopping_dist_m, 1),
             "origin": {"name": orig.get("name", "Location A"), "lat": orig_lat, "lon": orig_lon},
             "destination": {"name": dest.get("name", "Destination B"), "lat": dest_lat, "lon": dest_lon},
             "routes": {
@@ -1223,7 +1277,7 @@ class GlobalHybridRouter:
                 "optimal": {
                     "coordinates": unwrap_lon_sequence(best_coords),
                     "rawCoordinates": best_coords,
-                    "metrics": winner[3],
+                    "metrics": winner_metrics,
                 },
             },
             "searouteMeta": {
@@ -1283,6 +1337,49 @@ class GlobalHybridRouter:
         # Keep global AISStream stream uninterrupted (no noisy resubscribes unless empty)
         return list(seen.values())
 
+    def _select_optimal_dashboard1(self, candidates: List[Tuple]) -> Tuple[str, str, List[List[float]], Dict[str, Any]]:
+        """
+        Dashboard 1 selectOptimalCandidate formula:
+          Score = 0.40 * normLen + 0.30 * normTurn + 0.15 * energyPenalty
+                - 0.20 * clearReward + gridStaircasePenalty + dynamicPenalty
+        Strictly rejects any candidate overlapping land or dynamic hazards when safe ones exist.
+        """
+        valid = [c for c in candidates if c[3]["waterSafe"] and c[3]["hazardHits"] == 0]
+        if not valid:
+            valid = [c for c in candidates if c[3]["waterSafe"]]
+        if not valid:
+            valid = candidates
+
+        min_len = min(c[3]["lengthNm"] for c in valid)
+        max_len = max(min_len + 1.0, max(c[3]["lengthNm"] for c in valid))
+        max_turn = max(1.0, max(c[3]["smoothnessDeg"] for c in valid))
+        max_clear = max(1.0, max(c[3]["minClearanceNm"] for c in valid))
+
+        best = valid[0]
+        best_score = float("inf")
+        for c in valid:
+            m = c[3]
+            norm_len = (m["lengthNm"] - min_len) / max(1.0, max_len - min_len)
+            norm_turn = m["smoothnessDeg"] / max_turn
+            clear_reward = min(1.0, m["minClearanceNm"] / max_clear)
+            energy_penalty = min(2.0, float(m["energyIndex"]) / 100.0)
+            staircase_penalty = 0.15 if c[0] == "stage1" else 0.0
+            dynamic_penalty = float(m["trafficConflicts"]) * 1.5 + float(m["hazardHits"]) * 4.0
+
+            score = (
+                (norm_len * 0.40)
+                + (norm_turn * 0.30)
+                + (energy_penalty * 0.15)
+                - (clear_reward * 0.20)
+                + staircase_penalty
+                + dynamic_penalty
+            )
+            m["optimalityScore"] = round(score, 4)
+            if score < best_score:
+                best_score = score
+                best = c
+        return best[0], best[1], best[2], best[3]
+
     def _evaluate_ocean_candidate(
         self,
         coords: List[List[float]],
@@ -1294,6 +1391,25 @@ class GlobalHybridRouter:
     ) -> Dict[str, Any]:
         dist_nm = polyline_length_nm(coords)
         turn_deg = total_turn_angle_deg(coords)
+
+        # Dashboard 1 exact Quadratic Rudder Deflection Energy formula: sum(|delta_psi_rad|^2 * 20)
+        energy_rudder = 0.0
+        for i in range(1, len(coords) - 1):
+            b1 = bearing_deg(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0])
+            b2 = bearing_deg(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0])
+            diff_deg = abs(((b2 - b1 + 540.0) % 360.0) - 180.0)
+            diff_rad = math.radians(diff_deg)
+            energy_rudder += (diff_rad ** 2) * 20.0
+
+        # Water-only check across interior open-ocean segments
+        water_safe = True
+        land_hits = 0
+        for i in range(len(coords) - 1):
+            # Sample intermediate points (inner water check; skips endpoint harbor berth < 15 NM)
+            if haversine_nm(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0]) > 25.0:
+                if not OCEAN_MASK.water_line_of_sight(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0], step_nm=18.0):
+                    water_safe = False
+                    land_hits += 1
 
         # Weather & wave drag evaluation
         max_wave = 0.0
@@ -1346,8 +1462,9 @@ class GlobalHybridRouter:
             elif d_nm < 6.0:
                 traffic_penalty += (6.0 - d_nm) * 2.5
 
-        energy_index = round(dist_nm * 0.012 + turn_deg * 0.045 + avg_wave * 4.2, 1)
-        objective = duration_hours * 10.0 + energy_index * 1.4 + hazard_penalty + traffic_penalty + turn_deg * 0.08
+        energy_index = round(energy_rudder + dist_nm * 0.008 + avg_wave * 4.2, 1)
+        land_penalty = land_hits * 1e6
+        objective = duration_hours * 10.0 + energy_index * 1.4 + hazard_penalty + traffic_penalty + turn_deg * 0.08 + land_penalty
 
         return {
             "lengthNm": round(dist_nm, 1),
@@ -1359,6 +1476,8 @@ class GlobalHybridRouter:
             "avgWaveM": round(avg_wave, 2),
             "energyIndex": energy_index,
             "hazardHits": hazard_hits,
+            "landHits": land_hits,
+            "waterSafe": water_safe,
             "trafficConflicts": traffic_conflicts,
             "minClearanceNm": round(min(999.0, min_clear_nm), 1) if hazard_zones else 999.0,
             "objectiveScore": round(objective, 2),
@@ -1373,8 +1492,8 @@ class GlobalHybridRouter:
         vessels: List[Dict[str, Any]],
     ) -> List[List[float]]:
         """
-        Stage 2: Refines Searoute vertices using RRT*-style obstacle bypass & Dubins
-        corner rounding so heading transitions respect R_min without clipping land.
+        Stage 2: RRT* Kinematic Refinement strictly constrained by OCEAN_MASK.water_line_of_sight
+        and hazard clearance so bypasses and corner smoothing NEVER cross land!
         """
         pts = copy.deepcopy(stage1_coords)
         # 1. Bypass any segment or vertex intersecting a storm / weather / custom hazard circle
@@ -1391,29 +1510,30 @@ class GlobalHybridRouter:
                     mid_lat = (p_prev[1] + p_curr[1]) / 2.0
                     mid_lon = (p_prev[0] + p_curr[0]) / 2.0
                     leg_brg = bearing_deg(p_prev[1], p_prev[0], p_curr[1], p_curr[0])
-                    brg_center_to_mid = bearing_deg(hlat, hlon, mid_lat, mid_lon)
-                    # Pick perpendicular side aligned with corridor tangent
                     opt_a = destination_point(hlat, hlon, (leg_brg + 90.0) % 360.0, safe_r + 8.0)
                     opt_b = destination_point(hlat, hlon, (leg_brg - 90.0) % 360.0, safe_r + 8.0)
-                    da = haversine_nm(mid_lat, mid_lon, opt_a[0], opt_a[1])
-                    db = haversine_nm(mid_lat, mid_lon, opt_b[0], opt_b[1])
-                    chosen = opt_a if da <= db else opt_b
-                    if haversine_nm(p_curr[1], p_curr[0], hlat, hlon) < safe_r and i < len(pts) - 1:
-                        alt_lat, alt_lon = destination_point(hlat, hlon, brg_center_to_mid, safe_r + 8.0)
-                        detoured.append([alt_lon, alt_lat])
-                    else:
+                    valid_a = OCEAN_MASK.is_water(opt_a[0], opt_a[1]) and OCEAN_MASK.water_line_of_sight(p_prev[1], p_prev[0], opt_a[0], opt_a[1])
+                    valid_b = OCEAN_MASK.is_water(opt_b[0], opt_b[1]) and OCEAN_MASK.water_line_of_sight(p_prev[1], p_prev[0], opt_b[0], opt_b[1])
+                    if valid_a and not valid_b:
+                        detoured.append([opt_a[1], opt_a[0]])
+                    elif valid_b and not valid_a:
+                        detoured.append([opt_b[1], opt_b[0]])
+                    elif valid_a and valid_b:
+                        da = haversine_nm(mid_lat, mid_lon, opt_a[0], opt_a[1])
+                        db = haversine_nm(mid_lat, mid_lon, opt_b[0], opt_b[1])
+                        chosen = opt_a if da <= db else opt_b
                         detoured.append([chosen[1], chosen[0]])
                 if haversine_nm(p_curr[1], p_curr[0], hlat, hlon) >= safe_r or i == len(pts) - 1:
                     detoured.append(p_curr)
             pts = detoured
 
-        # 2. Apply Chaikin / Dubins corner fillet smoothing strictly on gentle sharp angles (safety clamped!)
+        # 2. Apply Chaikin / Dubins corner fillet smoothing strictly when WATER LINE OF SIGHT holds!
         if len(pts) <= 3:
             return pts
 
         smoothed: List[List[float]] = [pts[0]]
         for i in range(1, len(pts) - 1):
-            p0 = pts[i - 1]
+            p0 = smoothed[-1]
             p1 = pts[i]
             p2 = pts[i + 1]
             b1 = bearing_deg(p0[1], p0[0], p1[1], p1[0])
@@ -1421,16 +1541,21 @@ class GlobalHybridRouter:
             turn = abs(((b2 - b1 + 540.0) % 360.0) - 180.0)
             leg1 = haversine_nm(p0[1], p0[0], p1[1], p1[0])
             leg2 = haversine_nm(p1[1], p1[0], p2[1], p2[0])
-            # Only round corners smoothly when far enough from tight straits (long legs > 35 nm)
             if turn > 18.0 and leg1 > 35.0 and leg2 > 35.0:
                 q_lon = p1[0] * 0.72 + p0[0] * 0.28
                 q_lat = p1[1] * 0.72 + p0[1] * 0.28
                 r_lon = p1[0] * 0.72 + p2[0] * 0.28
                 r_lat = p1[1] * 0.72 + p2[1] * 0.28
-                smoothed.append([q_lon, q_lat])
-                smoothed.append([r_lon, r_lat])
-            else:
-                smoothed.append(p1)
+                # Only commit smooth fillet if EVERY sub-leg stays strictly over navigable water!
+                if (
+                    OCEAN_MASK.water_line_of_sight(p0[1], p0[0], q_lat, q_lon, 15.0)
+                    and OCEAN_MASK.water_line_of_sight(q_lat, q_lon, r_lat, r_lon, 15.0)
+                    and OCEAN_MASK.water_line_of_sight(r_lat, r_lon, p2[1], p2[0], 15.0)
+                ):
+                    smoothed.append([q_lon, q_lat])
+                    smoothed.append([r_lon, r_lat])
+                    continue
+            smoothed.append(p1)
         smoothed.append(pts[-1])
         return smoothed
 
@@ -1442,30 +1567,36 @@ class GlobalHybridRouter:
         weather_pts: List[Dict[str, Any]],
         hazard_zones: List[Dict[str, Any]],
         vessels: List[Dict[str, Any]],
-        iterations: int = 18,
+        iterations: int = 12,
     ) -> Tuple[List[List[float]], List[Dict[str, Any]]]:
         """
-        Stage 3: Somersault Monkey Search over open-ocean segments:
-        Perturbs intermediate open-water waypoints (never near coastlines where legs < 30nm)
-        via Climb, Watch-Jump, and Somersault phases to steer around rough weather, tropical
-        storms, custom hazard zones, and dense AIS corridors.
+        Stage 3: Somersault Monkey Search over open-ocean segments (Climb -> Watch-Jump -> Somersault)
+        enforcing Dashboard 1's hard constraint: zero land crossings verified by OCEAN_MASK!
         """
         base = copy.deepcopy(stage2_coords)
         n = len(base)
         if n <= 3:
             return base, []
 
-        # Identify open-ocean movable indices (both neighbor legs >= 40 nm so coast is not touched)
+        # Identify open-ocean movable indices whose neighbor legs pass strict water checks
         movable: List[int] = []
         for i in range(1, n - 1):
             d_prev = haversine_nm(base[i - 1][1], base[i - 1][0], base[i][1], base[i][0])
             d_next = haversine_nm(base[i][1], base[i][0], base[i + 1][1], base[i + 1][0])
-            if d_prev >= 40.0 and d_next >= 40.0:
+            if d_prev >= 35.0 and d_next >= 35.0 and OCEAN_MASK.is_water(base[i][1], base[i][0]):
                 movable.append(i)
 
         if not movable:
-            # Even on coastal/strait routes, adjust near-vessel/hazard points carefully up to 3nm
-            movable = list(range(1, n - 1, max(1, n // 6)))[:6]
+            return base, []
+
+        def is_valid_move(cand: List[List[float]], idx: int, nlat: float, nlon: float) -> bool:
+            if not OCEAN_MASK.is_water(nlat, nlon):
+                return False
+            if not OCEAN_MASK.water_line_of_sight(cand[idx - 1][1], cand[idx - 1][0], nlat, nlon, 15.0):
+                return False
+            if not OCEAN_MASK.water_line_of_sight(nlat, nlon, cand[idx + 1][1], cand[idx + 1][0], 15.0):
+                return False
+            return not any(haversine_nm(nlat, nlon, hz["lat"], hz["lon"]) < hz.get("radiusNm", 20.0) for hz in hazard_zones)
 
         pop_size = 8
         population = [copy.deepcopy(base) for _ in range(pop_size)]
@@ -1473,12 +1604,13 @@ class GlobalHybridRouter:
 
         def score(cand: List[List[float]]) -> float:
             m = self._evaluate_ocean_candidate(cand, speed_knots, min_turn_r_m, weather_pts, hazard_zones, vessels)
-            # Soft leash penalty so SMSO never pulls routes unrealistically far across continents
+            if not m["waterSafe"]:
+                return float("inf")
             drift_pen = 0.0
             for idx in movable:
                 drift = haversine_nm(base[idx][1], base[idx][0], cand[idx][1], cand[idx][0])
-                if drift > 90.0:
-                    drift_pen += (drift - 90.0) * 6.0
+                if drift > 85.0:
+                    drift_pen += (drift - 85.0) * 6.0
             return m["objectiveScore"] + drift_pen
 
         best_cand = copy.deepcopy(base)
@@ -1486,20 +1618,16 @@ class GlobalHybridRouter:
         history: List[Dict[str, Any]] = []
 
         for it in range(iterations):
-            # 1. Climb + Watch-Jump local perturbations
+            # 1. Climb + Watch-Jump local perturbations (strictly water-checked!)
             for p_idx in range(1, pop_size):
                 cand = copy.deepcopy(population[p_idx])
                 step_nm = 12.0 if it < iterations // 2 else 5.0
                 for idx in rng.sample(movable, min(len(movable), 3)):
                     brg = bearing_deg(cand[idx - 1][1], cand[idx - 1][0], cand[idx + 1][1], cand[idx + 1][0])
                     normal_brg = (brg + (90.0 if rng.random() > 0.5 else -90.0)) % 360.0
-                    # Small bounded lateral shift on open sea
-                    max_shift = 28.0 if haversine_nm(base[idx - 1][1], base[idx - 1][0], base[idx][1], base[idx][0]) >= 40.0 else 1.8
-                    d_shift = min(max_shift, rng.uniform(0.3, 1.0) * step_nm)
+                    d_shift = min(24.0, rng.uniform(0.3, 1.0) * step_nm)
                     nlat, nlon = destination_point(cand[idx][1], cand[idx][0], normal_brg, d_shift)
-                    # Verify against immediate hazard center
-                    too_close = any(haversine_nm(nlat, nlon, hz["lat"], hz["lon"]) < hz.get("radiusNm", 20.0) for hz in hazard_zones)
-                    if not too_close:
+                    if is_valid_move(cand, idx, nlat, nlon):
                         trial = copy.deepcopy(cand)
                         trial[idx] = [nlon, nlat]
                         if score(trial) < score(cand):
@@ -1510,7 +1638,7 @@ class GlobalHybridRouter:
                     best_cost = c_cost
                     best_cand = copy.deepcopy(cand)
 
-            # 2. Somersault Process towards barycenter of elite paths
+            # 2. Somersault Process towards barycenter of elite water paths
             scores_list = sorted([(score(p), p) for p in population], key=lambda x: x[0])
             elites = [x[1] for x in scores_list[:4]]
             for p_idx in range(4, pop_size):
@@ -1519,9 +1647,10 @@ class GlobalHybridRouter:
                     avg_lon = sum(e[idx][0] for e in elites) / len(elites)
                     avg_lat = sum(e[idx][1] for e in elites) / len(elites)
                     alpha = rng.uniform(0.35, 0.85)
-                    nlon = cand[idx][0] + alpha * (avg_lon - cand[idx][0])
-                    nlat = cand[idx][1] + alpha * (avg_lat - cand[idx][1])
-                    cand[idx] = [wrap_lon(nlon), clamp_lat(nlat)]
+                    nlon = wrap_lon(cand[idx][0] + alpha * (avg_lon - cand[idx][0]))
+                    nlat = clamp_lat(cand[idx][1] + alpha * (avg_lat - cand[idx][1]))
+                    if is_valid_move(cand, idx, nlat, nlon):
+                        cand[idx] = [nlon, nlat]
                 c_cost = score(cand)
                 if c_cost < best_cost:
                     best_cost = c_cost
