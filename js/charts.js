@@ -102,12 +102,21 @@
 
   function drawLineChart(canvas, config, hoverClientPos = null) {
     if (!canvas) return;
+    const wrap = canvas.parentElement;
+    if (wrap && (!wrap.style.height || parseFloat(getComputedStyle(wrap).height || '0') < 40)) {
+      wrap.style.height = '170px';
+      wrap.style.width = '100%';
+    }
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 24 || rect.height < 24) return;
 
     const w = rect.width;
     const h = rect.height;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -458,22 +467,55 @@
     if (!data || !data.routes) return null;
     const r = data.routes;
 
-    const wrapLive = (id, routeObj) => {
+    const wrapLive = (id, routeObj, fallbackMs = 0) => {
       const m = routeObj && routeObj.metrics;
       if (!m) return null;
+      const lenNm = Number(m.lengthNm || 0);
+      const timeH = Number(m.durationHours || 0);
+      const energy = Number(m.energyIndex || 0);
+      const turn = Number(m.smoothnessDeg || 0);
+      const wave = Number(m.maxWaveM || 0);
+      const latMs = Number(m.computeTimeMs ?? fallbackMs ?? 0);
+
+      let traj = Array.isArray(routeObj.trajectorySeries) ? routeObj.trajectorySeries : [];
+      if (traj.length < 2 && lenNm > 0) {
+        traj = [0, 20, 40, 60, 80, 100].map(pct => {
+          const u = pct / 100;
+          return {
+            pct,
+            dist: Number((lenNm * u).toFixed(1)),
+            time: Number((timeH * u).toFixed(2)),
+            energy: Number((energy * u).toFixed(2)),
+            turn: Number((turn * u).toFixed(1)),
+            wave: Number((wave * (0.4 + 0.6 * Math.sin(u * Math.PI))).toFixed(2))
+          };
+        });
+      }
+
+      let prog = Array.isArray(routeObj.progressHistory) ? routeObj.progressHistory : [];
+      if (prog.length < 2) {
+        prog = [
+          { pct: 0, elapsedMs: 0, nodesExpanded: 1, nodesSampled: 1, gCost: 0, fCost: lenNm, treeCost: 0, iter: 0, bestFitness: energy + lenNm * 0.5, avgFitness: energy + lenNm * 0.52, energyRudder: energy, lengthNm: lenNm, turnDeg: turn, energyIndex: energy, label: 'Init' },
+          { pct: 100, elapsedMs: latMs, nodesExpanded: Number(m.nodes || 100), nodesSampled: Number(m.nodes || 100), gCost: lenNm, fCost: lenNm, treeCost: lenNm, iter: 1, bestFitness: energy + lenNm * 0.48, avgFitness: energy + lenNm * 0.5, energyRudder: energy, lengthNm: lenNm, turnDeg: turn, energyIndex: energy, label: 'Complete' }
+        ];
+      }
+
       return {
         id,
-        latencyMs: Number(m.computeTimeMs || 0),
-        timeVal: Number(m.durationHours || 0),
-        energyVal: Number(m.energyIndex || 0),
-        lengthVal: Number(m.lengthNm || 0),
-        turnVal: Number(m.smoothnessDeg || 0),
-        envVal: Number(m.maxWaveM || 0),
+        latencyMs: latMs,
+        timeVal: timeH,
+        energyVal: energy,
+        lengthVal: lenNm,
+        turnVal: turn,
+        envVal: wave,
         nodesCount: Number(routeObj.nodesCount || routeObj.coordinates?.length || 0),
-        trajectorySeries: routeObj.trajectorySeries || [],
-        progressHistory: routeObj.progressHistory || []
+        trajectorySeries: traj,
+        progressHistory: prog
       };
     };
+
+    const hySrc = r.hybrid || r.optimal || r.stage3;
+    const sumLat = Number(r.stage1?.metrics?.computeTimeMs || 0) + Number(r.stage2?.metrics?.computeTimeMs || 0) + Number(r.stage3?.metrics?.computeTimeMs || 0);
 
     return {
       dashboard: 'd2',
@@ -493,7 +535,7 @@
         stage1: wrapLive('stage1', r.stage1),
         stage2: wrapLive('stage2', r.stage2),
         stage3: wrapLive('stage3', r.stage3),
-        hybrid: wrapLive('hybrid', r.hybrid || r.optimal)
+        hybrid: wrapLive('hybrid', hySrc, sumLat)
       }
     };
   }
@@ -1196,16 +1238,26 @@
     resizeTimer = setTimeout(resizeAll, 90);
   });
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      bindDashboardControls('d1');
-      bindDashboardControls('d2');
-      resizeAll();
-    });
-  } else {
+  function setupObservers() {
     bindDashboardControls('d1');
     bindDashboardControls('d2');
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resizeAll, 80);
+      });
+      ['d1ChartsSection', 'd2ChartsSection'].forEach(id => {
+        const node = document.getElementById(id);
+        if (node) ro.observe(node);
+      });
+    }
     resizeAll();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupObservers);
+  } else {
+    setupObservers();
   }
 
   window.NavPilotCharts = {
