@@ -508,6 +508,110 @@
       </div>
     </section>
   </main>
+
+  <!-- Dashboard 1 Real-Time Multi-Algorithm Line Graphs Add-On -->
+  <section class="charts-section" id="d1ChartsSection">
+    <div class="panel-card">
+      <div class="panel-header charts-panel-header">
+        <span>📈 Real-Time Multi-Algorithm Telemetry &amp; Convergence Graphs (Dashboard 1)</span>
+        <div class="charts-toolbar">
+          <div class="chart-mode-toggle">
+            <button id="d1BtnModeCurves" class="chart-mode-btn active" type="button">Route &amp; Working Curves</button>
+            <button id="d1BtnModeHistory" class="chart-mode-btn" type="button">Run &amp; Replan History</button>
+          </div>
+          <span id="d1GraphsStatusBadge" class="badge badge-info">Awaiting Solve</span>
+          <button id="d1BtnExportGraphs" class="btn" type="button" style="padding: 3px 8px; font-size: 10px;">📷 Export PNG</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div id="d1ChartAlgoToggles" class="chart-algo-toggles">
+          <span style="font-size: 10px; font-weight: 800; color: var(--text-secondary);">Toggle Series:</span>
+          <button type="button" class="algo-toggle-pill" data-algo-toggle="stage1"><span class="algo-toggle-dot" style="background:#D97706;"></span>1. A* Global Search</button>
+          <button type="button" class="algo-toggle-pill" data-algo-toggle="stage2"><span class="algo-toggle-dot" style="background:#0284C7;"></span>2. RRT* Kinematic Refinement</button>
+          <button type="button" class="algo-toggle-pill" data-algo-toggle="stage3"><span class="algo-toggle-dot" style="background:#15803D;"></span>3. Somersault Monkey Search</button>
+          <button type="button" class="algo-toggle-pill" data-algo-toggle="hybrid"><span class="algo-toggle-dot" style="background:#39A7FF;"></span>Combined 3-Stage Hybrid Optimal</button>
+        </div>
+
+        <div class="charts-subsection-title">Comparative Telemetry Across All 4 Algorithms (Latency, Time, Energy, Length, Turn, Clearance)</div>
+        <div class="charts-grid-compare">
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>⚡ Execution Latency Graph</span>
+              <span class="chart-card-sub">CPU ms</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartLatency"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>⏱ Voyage Time Graph (ETA)</span>
+              <span class="chart-card-sub">Seconds (s)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartTime"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>🔋 Energy Consumption Graph</span>
+              <span class="chart-card-sub">Rudder &amp; Drag idx</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartEnergy"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>📏 Path Length Graph</span>
+              <span class="chart-card-sub">Meters (m)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartLength"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>↪ Heading Turn &amp; Smoothness</span>
+              <span class="chart-card-sub">Degrees (°)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartTurn"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span id="d1ChartEnvTitle">🛡 Hull Clearance Profile (m)</span>
+              <span class="chart-card-sub">Safety Buffer</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartEnv"></canvas></div>
+          </div>
+        </div>
+
+        <div class="charts-subsection-title">Individual Algorithm Working Line Graphs</div>
+        <div class="charts-grid-individual">
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>1. A* Global Search — Working Curve</span>
+              <span class="chart-card-sub">f(n), g(n) vs Latency (ms)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartAlgo1"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>2. RRT* Kinematic Refinement — Working Curve</span>
+              <span class="chart-card-sub">Tree Cost, Goal Dist vs Latency (ms)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartAlgo2"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>3. Somersault Monkey Search — Working Curve</span>
+              <span class="chart-card-sub">Best &amp; Swarm Mean J vs Energy</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartAlgo3"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <span>Combined 3-Stage Hybrid Optimal — Convergence</span>
+              <span class="chart-card-sub">Stage-to-Stage Length (m) &amp; Turn (°)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="d1ChartAlgo4"></canvas></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
   </div> <!-- End dashboard1View -->
 
   <!-- ====================================================================== -->
@@ -909,6 +1013,110 @@
         </div>
       </section>
     </main>
+
+    <!-- Dashboard 2 Real-Time Multi-Algorithm Ocean Line Graphs Add-On -->
+    <section class="charts-section" id="d2ChartsSection">
+      <div class="panel-card">
+        <div class="panel-header charts-panel-header">
+          <span>📈 Real-Time Ocean Routing Telemetry &amp; Working Graphs (Dashboard 2)</span>
+          <div class="charts-toolbar">
+            <div class="chart-mode-toggle">
+              <button id="d2BtnModeCurves" class="chart-mode-btn active" type="button">Route &amp; Working Curves</button>
+              <button id="d2BtnModeHistory" class="chart-mode-btn" type="button">Run &amp; Replan History</button>
+            </div>
+            <span id="d2GraphsStatusBadge" class="badge badge-info">Awaiting Ocean Solve</span>
+            <button id="d2BtnExportGraphs" class="btn" type="button" style="padding: 3px 8px; font-size: 10px;">📷 Export PNG</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div id="d2ChartAlgoToggles" class="chart-algo-toggles">
+            <span style="font-size: 10px; font-weight: 800; color: var(--text-secondary);">Toggle Series:</span>
+            <button type="button" class="algo-toggle-pill" data-algo-toggle="stage1"><span class="algo-toggle-dot" style="background:#D97706;"></span>1. A* Global Search</button>
+            <button type="button" class="algo-toggle-pill" data-algo-toggle="stage2"><span class="algo-toggle-dot" style="background:#0284C7;"></span>2. RRT* Kinematic Refinement</button>
+            <button type="button" class="algo-toggle-pill" data-algo-toggle="stage3"><span class="algo-toggle-dot" style="background:#15803D;"></span>3. Somersault Monkey Search</button>
+            <button type="button" class="algo-toggle-pill" data-algo-toggle="hybrid"><span class="algo-toggle-dot" style="background:#39A7FF;"></span>Combined 3-Stage Hybrid Optimal</button>
+          </div>
+
+          <div class="charts-subsection-title">Comparative Telemetry Across All 4 Ocean Algorithms (Latency, Time, Energy, Distance, Turn, Sea-State Wave)</div>
+          <div class="charts-grid-compare">
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>⚡ Execution Latency Graph</span>
+                <span class="chart-card-sub">CPU ms</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartLatency"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>⏱ Ocean Transit Time Graph (ETA)</span>
+                <span class="chart-card-sub">Hours (h)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartTime"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>🔋 Propulsion &amp; Wave Energy Graph</span>
+                <span class="chart-card-sub">Rudder + Drag idx</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartEnergy"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>📏 Geodesic Distance Graph</span>
+                <span class="chart-card-sub">Nautical Miles (NM)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartLength"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>↪ Course Turn &amp; Smoothness</span>
+                <span class="chart-card-sub">Degrees (°)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartTurn"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span id="d2ChartEnvTitle">🌊 Sea-State Wave Profile H_s (m)</span>
+                <span class="chart-card-sub">Open-Meteo / ECMWF</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartEnv"></canvas></div>
+            </div>
+          </div>
+
+          <div class="charts-subsection-title">Individual Algorithm Working Line Graphs</div>
+          <div class="charts-grid-individual">
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>1. A* Global Search (MARNET / Searoute) — Working Curve</span>
+                <span class="chart-card-sub">f(n), g(n) NM vs Latency (ms)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartAlgo1"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>2. RRT* Kinematic Refinement — Working Curve</span>
+                <span class="chart-card-sub">Corridor Dist (NM) vs Latency (ms)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartAlgo2"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>3. Somersault Monkey Search — Working Curve</span>
+                <span class="chart-card-sub">Best &amp; Swarm Mean J vs Energy</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartAlgo3"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-card-head">
+                <span>Combined 3-Stage Hybrid Optimal — Convergence</span>
+                <span class="chart-card-sub">Stage-to-Stage Dist (NM) &amp; Turn (°)</span>
+              </div>
+              <div class="chart-canvas-wrap"><canvas id="d2ChartAlgo4"></canvas></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </div> <!-- End dashboard2View -->
 
   <!-- MapLibre GL JS (for OpenFreeMap + OpenSeaMap live ocean chart) -->
@@ -926,6 +1134,7 @@
   <script src="js/dynamic.js"></script>
   <script src="js/mapImporter.js"></script>
   <script src="js/renderer.js"></script>
+  <script src="js/charts.js"></script>
   <script src="js/main.js"></script>
   <script src="js/marnetGraph.js"></script>
   <script src="js/liveRouter.js"></script>

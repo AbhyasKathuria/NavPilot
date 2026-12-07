@@ -58,12 +58,12 @@ class AStarPlanner {
 
     // Attempt full clearance first; if harbor entrance is tight, fallback once cleanly to hull-safe clearance
     let result = this._runSearch(startX, startY, destX, destY, shipDraft, requiredClearanceMeters, {
-      aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: true
+      aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: true, startTime
     });
 
     if (!result.targetNode && (aisSystem || obstacleManager)) {
       result = this._runSearch(startX, startY, destX, destY, shipDraft, requiredClearanceMeters, {
-        aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: false
+        aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: false, startTime
       });
     }
 
@@ -71,7 +71,7 @@ class AStarPlanner {
       // Narrow strait fallback: still enforce strict static hull clearance (> halfBeam), never cut land!
       const narrowClearance = Math.max(22.0, requiredClearanceMeters * 0.72);
       result = this._runSearch(startX, startY, destX, destY, shipDraft, narrowClearance, {
-        aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: false
+        aisSystem, obstacleManager, shipDomainMeters, cruiseSpeedCells, strictDynamic: false, startTime
       });
     }
 
@@ -108,16 +108,19 @@ class AStarPlanner {
       path: rawPath,
       explored: result.exploredNodes,
       nodesExpanded: result.closedCount,
+      progressHistory: result.progressHistory || [],
       computeTimeMs,
       ...metrics
     };
   }
 
   _runSearch(startX, startY, destX, destY, shipDraft, requiredClearanceMeters, ctx) {
+    const searchStartTime = ctx.startTime || performance.now();
     const openSet = [];
     const openSetMap = new Map();
     const closedSet = new Set();
     const exploredNodes = [];
+    const rawProgress = [];
 
     const keyOf = (x, y) => `${x},${y}`;
 
@@ -161,6 +164,13 @@ class AStarPlanner {
       closedSet.add(currentKey);
 
       exploredNodes.push({ x: current.x, y: current.y });
+      rawProgress.push({
+        elapsedMs: Math.max(0, performance.now() - searchStartTime),
+        nodesExpanded: exploredNodes.length,
+        fCost: current.f,
+        gCost: current.g,
+        hCost: current.h
+      });
 
       if (current.x === destX && current.y === destY) {
         targetNode = current;
@@ -242,10 +252,33 @@ class AStarPlanner {
       }
     }
 
+    // Sample up to 24 evenly spaced checkpoints for real latency & f(n)/g(n) line graphs
+    const progressHistory = [];
+    if (rawProgress.length > 0) {
+      const targetSamples = Math.min(24, rawProgress.length);
+      for (let i = 0; i < targetSamples; i++) {
+        const idx = targetSamples === 1 ? 0 : Math.round((i / (targetSamples - 1)) * (rawProgress.length - 1));
+        const pt = rawProgress[idx];
+        progressHistory.push({
+          pct: targetSamples === 1 ? 100 : (i / (targetSamples - 1)) * 100,
+          elapsedMs: pt.elapsedMs,
+          nodesExpanded: pt.nodesExpanded,
+          fCost: Number(pt.fCost.toFixed(2)),
+          gCost: Number(pt.gCost.toFixed(2)),
+          hCost: Number(pt.hCost.toFixed(2))
+        });
+      }
+      if (progressHistory.length > 0) {
+        progressHistory[0].pct = 0;
+        progressHistory[progressHistory.length - 1].pct = 100;
+      }
+    }
+
     return {
       targetNode,
       exploredNodes,
-      closedCount: closedSet.size
+      closedCount: closedSet.size,
+      progressHistory
     };
   }
 

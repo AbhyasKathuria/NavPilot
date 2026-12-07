@@ -395,6 +395,9 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     if (stepBadges[1]) stepBadges[1].textContent = `${stage1.lengthMeters.toFixed(0)}m`;
     renderComparisonRows(rows);
+    if (window.NavPilotCharts) {
+      window.NavPilotCharts.updateDashboard1({ stage1, winnerId: 'stage1', winnerName: stage1.name }, { recordHistory: false });
+    }
     logEvent(`[Algo 1/3] A* complete: ${stage1.lengthMeters.toFixed(0)}m (${stage1.nodesExpanded} nodes, ${stage1.smoothnessDeg.toFixed(1)}° turn, min clear ${stage1.minClearanceMeters.toFixed(1)}m).`, 'success');
 
     await sleepMs(stepDelay);
@@ -426,6 +429,9 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     if (stepBadges[2]) stepBadges[2].textContent = `${stage2.lengthMeters.toFixed(0)}m`;
     renderComparisonRows(rows);
+    if (window.NavPilotCharts) {
+      window.NavPilotCharts.updateDashboard1({ stage1, stage2, winnerId: 'stage2', winnerName: stage2.name }, { recordHistory: false });
+    }
     logEvent(`[Algo 2/3] RRT* complete: ${stage2.lengthMeters.toFixed(0)}m (${stage2.nodesSampled} samples, ${stage2.smoothnessDeg.toFixed(1)}° turn, min clear ${stage2.minClearanceMeters.toFixed(1)}m).`, 'success');
 
     await sleepMs(stepDelay);
@@ -493,6 +499,9 @@ window.addEventListener('DOMContentLoaded', () => {
     // Mark winning stage card & comparison row
     renderComparisonRows(rows, winner.id);
     if (winnerBadgeDisplay) winnerBadgeDisplay.textContent = `🏆 ${winner.id.toUpperCase()}`;
+    if (window.NavPilotCharts) {
+      window.NavPilotCharts.updateDashboard1(threeStagePlanner.lastResult, { tag: 'Sequential', recordHistory: true });
+    }
 
     if (winner.id === 'stage1' && stepCards[1]) stepCards[1].classList.add('winner');
     else if (winner.id === 'stage2' && stepCards[2]) stepCards[2].classList.add('winner');
@@ -567,6 +576,9 @@ window.addEventListener('DOMContentLoaded', () => {
     ];
     renderComparisonRows(rows, res.winnerId);
     if (winnerBadgeDisplay) winnerBadgeDisplay.textContent = `🏆 ${res.winnerId.toUpperCase()}`;
+    if (window.NavPilotCharts) {
+      window.NavPilotCharts.updateDashboard1(res, { tag: 'Snapshot', recordHistory: true });
+    }
   }
 
   // =========================================================================
@@ -589,6 +601,9 @@ window.addEventListener('DOMContentLoaded', () => {
     updateDomainDisplay();
     updateAISTrafficTable();
     clearTelemetryAndTables('READY (BLANK SEA)');
+    if (window.NavPilotCharts) {
+      window.NavPilotCharts.clearDashboard1();
+    }
 
     logEvent('Dashboard cleared: Open blue sea chart ready. Add ships, mini-ships, obstacles, or upload a map!', 'info');
   }

@@ -1196,7 +1196,7 @@ class GlobalHybridRouter:
         # STAGE 2: GEODESIC RRT* KINEMATIC REFINEMENT (WATER-ONLY + R_MIN + HAZARDS)
         # ----------------------------------------------------------------------
         t2_start = time.perf_counter()
-        stage2_coords = self._run_geodesic_rrt_star(
+        stage2_coords, s2_progress = self._run_geodesic_rrt_star(
             stage1_coords, speed_knots, min_turn_r_m, hazard_zones, opt_vessels
         )
         stage2_time_ms = (time.perf_counter() - t2_start) * 1000.0
@@ -1229,16 +1229,55 @@ class GlobalHybridRouter:
             stage3_coords, speed_knots, min_turn_r_m, s3_weather, hazard_zones, opt_vessels
         )
 
-        # Rank vessels closest to the optimal route for the "Ships in Path" dashboard table
-        ships_in_path = self._audit_vessels_along_route(corridor_vessels, stage3_coords)
+        # ----------------------------------------------------------------------
+        # COMBINED 3-STAGE HYBRID OPTIMAL (CURVATURE FILLET + PRUNING)
+        # ----------------------------------------------------------------------
+        stage_hybrid_coords, hybrid_stage_ms = self._run_hybrid_optimal_smoothing(
+            stage3_coords, hazard_zones
+        )
+        s_hyb_metrics = self._evaluate_ocean_candidate(
+            stage_hybrid_coords, speed_knots, min_turn_r_m, s3_weather, hazard_zones, opt_vessels
+        )
+        if not s_hyb_metrics["waterSafe"] or s_hyb_metrics["hazardHits"] > s3_metrics["hazardHits"]:
+            stage_hybrid_coords = copy.deepcopy(stage3_coords)
+            s_hyb_metrics = dict(s3_metrics)
+        hybrid_time_ms = stage1_time_ms + stage2_time_ms + stage3_time_ms + hybrid_stage_ms
 
-        # Dashboard 1 Normalized Multi-Objective Candidate Selection Formula
+        # Rank vessels closest to the optimal route for the "Ships in Path" dashboard table
+        ships_in_path = self._audit_vessels_along_route(corridor_vessels, stage_hybrid_coords)
+
+        # Dashboard 1 Normalized Multi-Objective Candidate Selection Formula across ALL 4 models
         candidates = [
             ("stage1", "1. A* Sea Network (Searoute)", stage1_coords, s1_metrics, stage1_time_ms, len(stage1_coords)),
             ("stage2", "2. RRT* Kinematic Refinement", stage2_coords, s2_metrics, stage2_time_ms, len(stage2_coords) * 4),
             ("stage3", "3. Somersault Monkey Search", stage3_coords, s3_metrics, stage3_time_ms, "8 pop"),
+            ("hybrid", "Combined 3-Stage Hybrid Optimal", stage_hybrid_coords, s_hyb_metrics, hybrid_time_ms, len(stage_hybrid_coords)),
         ]
         winner_id, winner_name, best_coords, winner_metrics = self._select_optimal_dashboard1(candidates)
+
+        s1_metrics_full = {**s1_metrics, "computeTimeMs": round(stage1_time_ms, 1), "nodes": len(stage1_coords)}
+        s2_metrics_full = {**s2_metrics, "computeTimeMs": round(stage2_time_ms, 1), "nodes": len(stage2_coords) * 4}
+        s3_metrics_full = {**s3_metrics, "computeTimeMs": round(stage3_time_ms, 1), "nodes": "8 pop"}
+        hyb_metrics_full = {**s_hyb_metrics, "computeTimeMs": round(hybrid_time_ms, 1), "nodes": len(stage_hybrid_coords)}
+
+        s1_progress = self._build_stage1_progress(stage1_coords, dest_lat, dest_lon, stage1_time_ms)
+        hyb_progress = self._build_hybrid_progress(
+            s1_metrics_full, s2_metrics_full, s3_metrics_full, hyb_metrics_full,
+            stage1_time_ms, stage2_time_ms, stage3_time_ms, hybrid_stage_ms
+        )
+
+        s1_traj = self._build_ocean_trajectory_series(stage1_coords, s1_metrics_full, s3_weather)
+        s2_traj = self._build_ocean_trajectory_series(stage2_coords, s2_metrics_full, s3_weather)
+        s3_traj = self._build_ocean_trajectory_series(stage3_coords, s3_metrics_full, s3_weather)
+        hyb_traj = self._build_ocean_trajectory_series(stage_hybrid_coords, hyb_metrics_full, s3_weather)
+
+        route_map_full = {
+            "stage1": (s1_metrics_full, s1_traj, s1_progress),
+            "stage2": (s2_metrics_full, s2_traj, s2_progress),
+            "stage3": (s3_metrics_full, s3_traj, sms_history),
+            "hybrid": (hyb_metrics_full, hyb_traj, hyb_progress),
+        }
+        win_m_full, win_traj, win_prog = route_map_full.get(winner_id, (hyb_metrics_full, hyb_traj, hyb_progress))
 
         # Compute Dashboard 1 Ship Domain (SS = L * B * D), Domain Radius & Stopping Distance formulas
         ship_domain_vol = length_m * beam_m * draft_m
@@ -1247,7 +1286,7 @@ class GlobalHybridRouter:
         stopping_dist_m = max(25.0, (displacement_t * 1000.0 * (speed_ms ** 2)) / (2.0 * (displacement_t * 1000.0 * 0.12 * 9.81)))
 
         # Build weather timeline with cumulative distance & ETA per leg
-        weather_table = self._build_weather_timeline(stage3_coords, s3_sample_idxs, s3_weather, speed_knots)
+        weather_table = self._build_weather_timeline(best_coords, s3_sample_idxs if len(best_coords) == len(stage3_coords) else _subsample_indices(len(best_coords), 16), s3_weather, speed_knots)
 
         return {
             "success": True,
@@ -1262,22 +1301,41 @@ class GlobalHybridRouter:
                 "stage1": {
                     "coordinates": unwrap_lon_sequence(stage1_coords),
                     "rawCoordinates": stage1_coords,
-                    "metrics": {**s1_metrics, "computeTimeMs": round(stage1_time_ms, 1), "nodes": len(stage1_coords)},
+                    "nodesCount": len(stage1_coords),
+                    "metrics": s1_metrics_full,
+                    "progressHistory": s1_progress,
+                    "trajectorySeries": s1_traj,
                 },
                 "stage2": {
                     "coordinates": unwrap_lon_sequence(stage2_coords),
                     "rawCoordinates": stage2_coords,
-                    "metrics": {**s2_metrics, "computeTimeMs": round(stage2_time_ms, 1), "nodes": len(stage2_coords) * 4},
+                    "nodesCount": len(stage2_coords) * 4,
+                    "metrics": s2_metrics_full,
+                    "progressHistory": s2_progress,
+                    "trajectorySeries": s2_traj,
                 },
                 "stage3": {
                     "coordinates": unwrap_lon_sequence(stage3_coords),
                     "rawCoordinates": stage3_coords,
-                    "metrics": {**s3_metrics, "computeTimeMs": round(stage3_time_ms, 1), "nodes": "8 pop"},
+                    "nodesCount": 8,
+                    "metrics": s3_metrics_full,
+                    "progressHistory": sms_history,
+                    "trajectorySeries": s3_traj,
+                },
+                "hybrid": {
+                    "coordinates": unwrap_lon_sequence(stage_hybrid_coords),
+                    "rawCoordinates": stage_hybrid_coords,
+                    "nodesCount": len(stage_hybrid_coords),
+                    "metrics": hyb_metrics_full,
+                    "progressHistory": hyb_progress,
+                    "trajectorySeries": hyb_traj,
                 },
                 "optimal": {
                     "coordinates": unwrap_lon_sequence(best_coords),
                     "rawCoordinates": best_coords,
-                    "metrics": winner_metrics,
+                    "metrics": win_m_full,
+                    "progressHistory": win_prog,
+                    "trajectorySeries": win_traj,
                 },
             },
             "searouteMeta": {
@@ -1490,12 +1548,21 @@ class GlobalHybridRouter:
         min_turn_r_m: float,
         hazard_zones: List[Dict[str, Any]],
         vessels: List[Dict[str, Any]],
-    ) -> List[List[float]]:
+    ) -> Tuple[List[List[float]], List[Dict[str, Any]]]:
         """
         Stage 2: RRT* Kinematic Refinement strictly constrained by OCEAN_MASK.water_line_of_sight
         and hazard clearance so bypasses and corner smoothing NEVER cross land!
         """
+        t2_local = time.perf_counter()
         pts = copy.deepcopy(stage1_coords)
+        progress_pts: List[Dict[str, Any]] = [{
+            "pct": 0.0,
+            "elapsedMs": 0.0,
+            "nodesSampled": 1,
+            "treeCost": 0.0,
+            "turnDeg": 0.0,
+        }]
+
         # 1. Bypass any segment or vertex intersecting a storm / weather / custom hazard circle
         for hz in hazard_zones:
             hlat = float(hz["lat"])
@@ -1529,9 +1596,21 @@ class GlobalHybridRouter:
 
         # 2. Apply Chaikin / Dubins corner fillet smoothing strictly when WATER LINE OF SIGHT holds!
         if len(pts) <= 3:
-            return pts
+            end_ms = round((time.perf_counter() - t2_local) * 1000.0, 3)
+            direct_nm = sum(haversine_nm(pts[i][1], pts[i][0], pts[i + 1][1], pts[i + 1][0]) for i in range(len(pts) - 1)) if len(pts) >= 2 else 0.0
+            progress_pts.append({
+                "pct": 100.0,
+                "elapsedMs": end_ms,
+                "nodesSampled": len(pts) * 4,
+                "treeCost": round(direct_nm, 1),
+                "turnDeg": 0.0,
+            })
+            return pts, progress_pts
 
         smoothed: List[List[float]] = [pts[0]]
+        cum_nm = 0.0
+        cum_turn = 0.0
+        n_segs = max(1, len(pts) - 2)
         for i in range(1, len(pts) - 1):
             p0 = smoothed[-1]
             p1 = pts[i]
@@ -1541,6 +1620,8 @@ class GlobalHybridRouter:
             turn = abs(((b2 - b1 + 540.0) % 360.0) - 180.0)
             leg1 = haversine_nm(p0[1], p0[0], p1[1], p1[0])
             leg2 = haversine_nm(p1[1], p1[0], p2[1], p2[0])
+            cum_nm += leg1
+            cum_turn += turn
             if turn > 18.0 and leg1 > 35.0 and leg2 > 35.0:
                 q_lon = p1[0] * 0.72 + p0[0] * 0.28
                 q_lat = p1[1] * 0.72 + p0[1] * 0.28
@@ -1554,10 +1635,218 @@ class GlobalHybridRouter:
                 ):
                     smoothed.append([q_lon, q_lat])
                     smoothed.append([r_lon, r_lat])
+                    if i % max(1, n_segs // 14) == 0:
+                        progress_pts.append({
+                            "pct": round((i / n_segs) * 95.0, 1),
+                            "elapsedMs": round((time.perf_counter() - t2_local) * 1000.0, 3),
+                            "nodesSampled": len(smoothed) * 4,
+                            "treeCost": round(cum_nm, 1),
+                            "turnDeg": round(cum_turn, 1),
+                        })
                     continue
             smoothed.append(p1)
+            if i % max(1, n_segs // 14) == 0:
+                progress_pts.append({
+                    "pct": round((i / n_segs) * 95.0, 1),
+                    "elapsedMs": round((time.perf_counter() - t2_local) * 1000.0, 3),
+                    "nodesSampled": len(smoothed) * 4,
+                    "treeCost": round(cum_nm, 1),
+                    "turnDeg": round(cum_turn, 1),
+                })
         smoothed.append(pts[-1])
-        return smoothed
+        total_nm = sum(haversine_nm(smoothed[i][1], smoothed[i][0], smoothed[i + 1][1], smoothed[i + 1][0]) for i in range(len(smoothed) - 1))
+        progress_pts.append({
+            "pct": 100.0,
+            "elapsedMs": round((time.perf_counter() - t2_local) * 1000.0, 3),
+            "nodesSampled": len(smoothed) * 4,
+            "treeCost": round(total_nm, 1),
+            "turnDeg": round(cum_turn, 1),
+        })
+        return smoothed, progress_pts
+
+    def _run_hybrid_optimal_smoothing(
+        self,
+        stage3_coords: List[List[float]],
+        hazard_zones: List[Dict[str, Any]],
+    ) -> Tuple[List[List[float]], float]:
+        """
+        Combined 3-Stage Hybrid Optimal pass:
+        1) Line-of-sight redundant bend pruning verified over OCEAN_MASK and hazards
+        2) Smooth water-safe tangent transition across sharp vertices
+        """
+        t_start = time.perf_counter()
+        if len(stage3_coords) <= 3:
+            return copy.deepcopy(stage3_coords), round((time.perf_counter() - t_start) * 1000.0, 3)
+
+        def seg_hazard_safe(p1: List[float], p2: List[float]) -> bool:
+            for hz in hazard_zones:
+                safe_r = float(hz.get("radiusNm", 25.0)) + 5.0
+                if point_to_segment_distance_nm(float(hz["lat"]), float(hz["lon"]), p1[1], p1[0], p2[1], p2[0]) < safe_r:
+                    return False
+            return True
+
+        # Pass 1: cautious local window shortcutting (window up to 4 vertices so great-circle shape stays true)
+        pruned: List[List[float]] = [stage3_coords[0]]
+        idx = 0
+        while idx < len(stage3_coords) - 1:
+            chosen = idx + 1
+            max_j = min(len(stage3_coords) - 1, idx + 4)
+            for j in range(max_j, idx + 1, -1):
+                p1, p2 = stage3_coords[idx], stage3_coords[j]
+                seg_d = haversine_nm(p1[1], p1[0], p2[1], p2[0])
+                if seg_d <= 360.0 and OCEAN_MASK.water_line_of_sight(p1[1], p1[0], p2[1], p2[0], 12.0) and seg_hazard_safe(p1, p2):
+                    chosen = j
+                    break
+            pruned.append(stage3_coords[chosen])
+            idx = chosen
+
+        # Pass 2: multi-point curvature arc transition for remaining sharp elbows
+        if len(pruned) >= 4:
+            curved: List[List[float]] = [pruned[0]]
+            for i in range(1, len(pruned) - 1):
+                p0, p1, p2 = curved[-1], pruned[i], pruned[i + 1]
+                b1 = bearing_deg(p0[1], p0[0], p1[1], p1[0])
+                b2 = bearing_deg(p1[1], p1[0], p2[1], p2[0])
+                turn = abs(((b2 - b1 + 540.0) % 360.0) - 180.0)
+                leg1 = haversine_nm(p0[1], p0[0], p1[1], p1[0])
+                leg2 = haversine_nm(p1[1], p1[0], p2[1], p2[0])
+                if turn > 12.0 and leg1 > 20.0 and leg2 > 20.0:
+                    q = [p1[0] * 0.78 + p0[0] * 0.22, p1[1] * 0.78 + p0[1] * 0.22]
+                    mid = [p1[0] * 0.50 + 0.25 * (p0[0] + p2[0]), p1[1] * 0.50 + 0.25 * (p0[1] + p2[1])]
+                    r = [p1[0] * 0.78 + p2[0] * 0.22, p1[1] * 0.78 + p2[1] * 0.22]
+                    if (
+                        OCEAN_MASK.water_line_of_sight(p0[1], p0[0], q[1], q[0], 12.0)
+                        and OCEAN_MASK.water_line_of_sight(q[1], q[0], mid[1], mid[0], 12.0)
+                        and OCEAN_MASK.water_line_of_sight(mid[1], mid[0], r[1], r[0], 12.0)
+                        and OCEAN_MASK.water_line_of_sight(r[1], r[0], p2[1], p2[0], 12.0)
+                        and seg_hazard_safe(q, mid)
+                        and seg_hazard_safe(mid, r)
+                    ):
+                        curved.extend([q, mid, r])
+                        continue
+                curved.append(p1)
+            curved.append(pruned[-1])
+            pruned = curved
+
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        return pruned, round(elapsed_ms, 3)
+
+    def _build_stage1_progress(
+        self,
+        coords: List[List[float]],
+        dest_lat: float,
+        dest_lon: float,
+        total_ms: float,
+    ) -> List[Dict[str, Any]]:
+        if not coords:
+            return []
+        cum = [0.0]
+        for i in range(1, len(coords)):
+            cum.append(cum[-1] + haversine_nm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]))
+        idxs = _subsample_indices(len(coords), 18)
+        out: List[Dict[str, Any]] = []
+        n = max(1, len(idxs) - 1)
+        for s_i, idx in enumerate(idxs):
+            pct = 100.0 if n == 0 else (s_i / n) * 100.0
+            g_nm = cum[idx]
+            h_nm = haversine_nm(coords[idx][1], coords[idx][0], dest_lat, dest_lon)
+            out.append({
+                "pct": round(pct, 1),
+                "elapsedMs": round((pct / 100.0) * total_ms, 3),
+                "nodesExpanded": idx + 1,
+                "gCost": round(g_nm, 1),
+                "fCost": round(g_nm + h_nm, 1),
+            })
+        return out
+
+    def _build_hybrid_progress(
+        self,
+        m1: Dict[str, Any],
+        m2: Dict[str, Any],
+        m3: Dict[str, Any],
+        mh: Dict[str, Any],
+        t1: float,
+        t2: float,
+        t3: float,
+        t_hyb: float,
+    ) -> List[Dict[str, Any]]:
+        def pt(pct: float, label: str, ms: float, m: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "pct": pct,
+                "label": label,
+                "elapsedMs": round(ms, 2),
+                "lengthNm": round(float(m.get("lengthNm", 0.0)), 1),
+                "turnDeg": round(float(m.get("smoothnessDeg", 0.0)), 1),
+                "energyIndex": round(float(m.get("energyIndex", 0.0)), 1),
+                "score": round(float(m.get("optimalityScore", 0.0)), 4),
+            }
+        return [
+            pt(0.0, "Init", 0.0, m1),
+            pt(25.0, "1. A*", t1, m1),
+            pt(55.0, "2. RRT*", t1 + t2, m2),
+            pt(80.0, "3. SMSO", t1 + t2 + t3, m3),
+            pt(100.0, "Hybrid Optimal", t1 + t2 + t3 + t_hyb, mh),
+        ]
+
+    def _build_ocean_trajectory_series(
+        self,
+        coords: List[List[float]],
+        metrics: Dict[str, Any],
+        weather_pts: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        if len(coords) < 2:
+            return []
+        valid_w = [w for w in (weather_pts or []) if w.get("waveHeightM") is not None]
+        default_wave = float(metrics.get("avgWaveM", 0.4) or 0.4)
+
+        def local_wave(lat: float, lon: float) -> float:
+            if not valid_w:
+                return default_wave
+            best = min(valid_w, key=lambda w: haversine_nm(lat, lon, w["lat"], w["lon"]))
+            return float(best["waveHeightM"])
+
+        cum_dist = 0.0
+        cum_turn = 0.0
+        cum_rudder = 0.0
+        total_dist = max(0.1, float(metrics.get("lengthNm", 1.0) or 1.0))
+        eff_speed = max(4.0, float(metrics.get("effectiveSpeedKn", 15.0) or 15.0))
+        avg_wave = float(metrics.get("avgWaveM", 0.4) or 0.4)
+
+        raw: List[Dict[str, Any]] = []
+        for i in range(len(coords)):
+            if i > 0:
+                cum_dist += haversine_nm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0])
+            if 1 <= i < len(coords) - 1:
+                b1 = bearing_deg(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0])
+                b2 = bearing_deg(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0])
+                diff_deg = abs(((b2 - b1 + 540.0) % 360.0) - 180.0)
+                cum_turn += diff_deg
+                cum_rudder += (math.radians(diff_deg) ** 2) * 20.0
+            frac = min(1.0, cum_dist / total_dist)
+            cum_energy = cum_rudder + cum_dist * 0.008 + avg_wave * 4.2 * frac
+            raw.append({
+                "dist": cum_dist,
+                "time": cum_dist / eff_speed,
+                "energy": cum_energy,
+                "turn": cum_turn,
+                "wave": local_wave(coords[i][1], coords[i][0]),
+            })
+
+        idxs = _subsample_indices(len(raw), 26)
+        series: List[Dict[str, Any]] = []
+        n = max(1, len(idxs) - 1)
+        for s_i, idx in enumerate(idxs):
+            item = raw[idx]
+            pct = 100.0 if n == 0 else (s_i / n) * 100.0
+            series.append({
+                "pct": round(pct, 1),
+                "dist": round(item["dist"], 1),
+                "time": round(item["time"], 2),
+                "energy": round(item["energy"], 2),
+                "turn": round(item["turn"], 1),
+                "wave": round(item["wave"], 2),
+            })
+        return series
 
     def _run_ocean_somersault_monkey(
         self,
@@ -1575,8 +1864,15 @@ class GlobalHybridRouter:
         """
         base = copy.deepcopy(stage2_coords)
         n = len(base)
+        base_m = self._evaluate_ocean_candidate(base, speed_knots, min_turn_r_m, weather_pts, hazard_zones, vessels)
+        base_cost = round(float(base_m.get("objectiveScore", 0.0)), 2)
+        base_energy = round(float(base_m.get("energyIndex", 0.0)), 2)
+        baseline_hist = [
+            {"iter": 0, "iteration": 0, "pct": 0.0, "elapsedMs": 0.0, "bestCost": base_cost, "bestFitness": base_cost, "avgFitness": base_cost, "energyRudder": base_energy},
+            {"iter": 1, "iteration": 1, "pct": 100.0, "elapsedMs": 0.05, "bestCost": base_cost, "bestFitness": base_cost, "avgFitness": base_cost, "energyRudder": base_energy},
+        ]
         if n <= 3:
-            return base, []
+            return base, baseline_hist
 
         # Identify open-ocean movable indices whose neighbor legs pass strict water checks
         movable: List[int] = []
@@ -1587,7 +1883,7 @@ class GlobalHybridRouter:
                 movable.append(i)
 
         if not movable:
-            return base, []
+            return base, baseline_hist
 
         def is_valid_move(cand: List[List[float]], idx: int, nlat: float, nlon: float) -> bool:
             if not OCEAN_MASK.is_water(nlat, nlon):
@@ -1614,8 +1910,19 @@ class GlobalHybridRouter:
             return m["objectiveScore"] + drift_pen
 
         best_cand = copy.deepcopy(base)
+        best_metrics = self._evaluate_ocean_candidate(best_cand, speed_knots, min_turn_r_m, weather_pts, hazard_zones, vessels)
         best_cost = score(best_cand)
-        history: List[Dict[str, Any]] = []
+        t_sms_start = time.perf_counter()
+        history: List[Dict[str, Any]] = [{
+            "iter": 0,
+            "iteration": 0,
+            "pct": 0.0,
+            "elapsedMs": 0.0,
+            "bestCost": round(best_cost, 2),
+            "bestFitness": round(best_cost, 2),
+            "avgFitness": round(best_cost, 2),
+            "energyRudder": round(float(best_metrics.get("energyIndex", 0.0)), 2),
+        }]
 
         for it in range(iterations):
             # 1. Climb + Watch-Jump local perturbations (strictly water-checked!)
@@ -1657,7 +1964,19 @@ class GlobalHybridRouter:
                     best_cand = copy.deepcopy(cand)
                 population[p_idx] = cand
 
-            history.append({"iteration": it + 1, "bestCost": round(best_cost, 2)})
+            valid_costs = [sc for sc, _ in scores_list if math.isfinite(sc)]
+            avg_cost = (sum(valid_costs) / len(valid_costs)) if valid_costs else best_cost
+            cur_best_m = self._evaluate_ocean_candidate(best_cand, speed_knots, min_turn_r_m, weather_pts, hazard_zones, vessels)
+            history.append({
+                "iter": it + 1,
+                "iteration": it + 1,
+                "pct": round(((it + 1) / max(1, iterations)) * 100.0, 1),
+                "elapsedMs": round((time.perf_counter() - t_sms_start) * 1000.0, 3),
+                "bestCost": round(best_cost, 2),
+                "bestFitness": round(best_cost, 2),
+                "avgFitness": round(avg_cost, 2),
+                "energyRudder": round(float(cur_best_m.get("energyIndex", 0.0)), 2),
+            })
 
         return best_cand, history
 

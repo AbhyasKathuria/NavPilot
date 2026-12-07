@@ -61,8 +61,16 @@ class RRTStarPlanner {
       coarseWaypoints[1].x - startWp.x
     );
 
+    const destWp = coarseWaypoints[coarseWaypoints.length - 1];
     const rootNode = new RRTStarNode(startWp.x, startWp.y, initialHeading, 0, null);
     this.treeNodes.push(rootNode);
+
+    const rawProgress = [{
+      elapsedMs: 0,
+      nodesSampled: 1,
+      treeCost: 0,
+      minGoalDist: Math.hypot(destWp.x - startWp.x, destWp.y - startWp.y)
+    }];
 
     let currentNode = rootNode;
     const refinedWaypoints = [{ x: startWp.x, y: startWp.y }];
@@ -130,6 +138,12 @@ class RRTStarPlanner {
         const newNode = new RRTStarNode(newX, newY, newHeading, cost, nearest);
         this.treeNodes.push(newNode);
         this.treeEdges.push({ from: { x: nearest.x, y: nearest.y }, to: { x: newX, y: newY } });
+        rawProgress.push({
+          elapsedMs: Math.max(0, performance.now() - startTime),
+          nodesSampled: this.treeNodes.length,
+          treeCost: Number(cost.toFixed(2)),
+          minGoalDist: Number(Math.hypot(destWp.x - newX, destWp.y - newY).toFixed(2))
+        });
 
         // Check clear connection to targetWp
         const dTarget = Math.hypot(targetWp.x - newX, targetWp.y - newY);
@@ -208,6 +222,31 @@ class RRTStarPlanner {
     const computeTimeMs = performance.now() - startTime;
     const metrics = this.evaluatePath(densePath, shortcutWaypoints, shipDraft);
 
+    rawProgress.push({
+      elapsedMs: computeTimeMs,
+      nodesSampled: this.treeNodes.length,
+      treeCost: Number((metrics.lengthCells || currentNode.cost).toFixed(2)),
+      minGoalDist: 0
+    });
+
+    const progressHistory = [];
+    const targetSamples = Math.min(24, rawProgress.length);
+    for (let i = 0; i < targetSamples; i++) {
+      const idx = targetSamples === 1 ? 0 : Math.round((i / (targetSamples - 1)) * (rawProgress.length - 1));
+      const pt = rawProgress[idx];
+      progressHistory.push({
+        pct: targetSamples === 1 ? 100 : (i / (targetSamples - 1)) * 100,
+        elapsedMs: pt.elapsedMs,
+        nodesSampled: pt.nodesSampled,
+        treeCost: pt.treeCost,
+        minGoalDist: pt.minGoalDist
+      });
+    }
+    if (progressHistory.length > 0) {
+      progressHistory[0].pct = 0;
+      progressHistory[progressHistory.length - 1].pct = 100;
+    }
+
     return {
       success: true,
       path: densePath,
@@ -215,6 +254,7 @@ class RRTStarPlanner {
       tree: this.treeNodes,
       treeEdges: this.treeEdges,
       nodesSampled: this.treeNodes.length,
+      progressHistory,
       computeTimeMs,
       ...metrics
     };

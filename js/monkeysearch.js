@@ -45,13 +45,22 @@ class SomersaultMonkeySearchPlanner {
     if (numWaypoints <= 2) {
       const dense = this.interpolateWaypoints(normalizedWaypoints);
       iterationHistory.push(this.cloneWaypoints(normalizedWaypoints));
+      const directMs = performance.now() - startTime;
+      const directMetrics = this.evaluatePath(dense, normalizedWaypoints, ship);
+      const directFit = this.computeFitness(normalizedWaypoints, ship, aisSystem, obstacleManager);
+      const fitTotal = directFit && Number.isFinite(directFit.total) ? Number(directFit.total.toFixed(2)) : 0;
+      const eVal = parseFloat(directMetrics.energyIndex || 0);
       return {
         success: true,
         path: dense,
         waypoints: normalizedWaypoints,
         iterationHistory,
-        computeTimeMs: performance.now() - startTime,
-        ...this.evaluatePath(dense, normalizedWaypoints, ship)
+        progressHistory: [
+          { iter: 0, pct: 0, elapsedMs: 0, bestFitness: fitTotal, avgFitness: fitTotal, lengthVal: Number(directMetrics.lengthCells.toFixed(2)), turnDeg: Number(directMetrics.smoothnessDeg.toFixed(1)), energyRudder: eVal },
+          { iter: 1, pct: 100, elapsedMs: directMs, bestFitness: fitTotal, avgFitness: fitTotal, lengthVal: Number(directMetrics.lengthCells.toFixed(2)), turnDeg: Number(directMetrics.smoothnessDeg.toFixed(1)), energyRudder: eVal }
+        ],
+        computeTimeMs: directMs,
+        ...directMetrics
       };
     }
 
@@ -92,6 +101,23 @@ class SomersaultMonkeySearchPlanner {
     let globalBest = this.cloneWaypoints(population[bestIdx]);
     let globalBestFitness = fitnesses[bestIdx];
     iterationHistory.push(this.cloneWaypoints(globalBest));
+
+    const calcAvgFitness = (arr) => {
+      const valid = arr.filter(f => f && !f.invalid && Number.isFinite(f.total));
+      if (!valid.length) return globalBestFitness.total;
+      return valid.reduce((sum, f) => sum + f.total, 0) / valid.length;
+    };
+
+    const progressHistory = [{
+      iter: 0,
+      pct: 0,
+      elapsedMs: Math.max(0, performance.now() - startTime),
+      bestFitness: Number((globalBestFitness.total ?? 0).toFixed(2)),
+      avgFitness: Number((calcAvgFitness(fitnesses) ?? 0).toFixed(2)),
+      lengthVal: Number((globalBestFitness.timeIndex ?? 0).toFixed(2)),
+      turnDeg: Number((globalBestFitness.turnDeg ?? 0).toFixed(1)),
+      energyRudder: Number((globalBestFitness.energyIndex ?? 0).toFixed(2))
+    }];
 
     for (let iter = 0; iter < effIters; iter++) {
       // 1. CLIMB PROCESS (Local fine-tuning for minimum energy & path length)
@@ -250,6 +276,17 @@ class SomersaultMonkeySearchPlanner {
         }
       }
 
+      progressHistory.push({
+        iter: iter + 1,
+        pct: ((iter + 1) / (effIters + 1)) * 100,
+        elapsedMs: Math.max(0, performance.now() - startTime),
+        bestFitness: Number((globalBestFitness.total ?? 0).toFixed(2)),
+        avgFitness: Number((calcAvgFitness(fitnesses) ?? 0).toFixed(2)),
+        lengthVal: Number((globalBestFitness.timeIndex ?? 0).toFixed(2)),
+        turnDeg: Number((globalBestFitness.turnDeg ?? 0).toFixed(1)),
+        energyRudder: Number((globalBestFitness.energyIndex ?? 0).toFixed(2))
+      });
+
       if (iter % 2 === 0 || iter === effIters - 1) {
         iterationHistory.push(this.cloneWaypoints(globalBest));
       }
@@ -276,15 +313,28 @@ class SomersaultMonkeySearchPlanner {
 
     iterationHistory.push(this.cloneWaypoints(globalBest));
 
+    const finalFit = this.computeFitness(globalBest, ship, aisSystem, obstacleManager);
     const computeTimeMs = performance.now() - startTime;
     const densePath = this.interpolateWaypoints(globalBest);
     const metrics = this.evaluatePath(densePath, globalBest, ship);
+
+    progressHistory.push({
+      iter: effIters + 1,
+      pct: 100,
+      elapsedMs: computeTimeMs,
+      bestFitness: Number((finalFit && Number.isFinite(finalFit.total) ? finalFit.total : globalBestFitness.total).toFixed(2)),
+      avgFitness: Number(calcAvgFitness(fitnesses).toFixed(2)),
+      lengthVal: Number((metrics.lengthCells ?? 0).toFixed(2)),
+      turnDeg: Number((metrics.smoothnessDeg ?? 0).toFixed(1)),
+      energyRudder: Number((finalFit && Number.isFinite(finalFit.energyIndex) ? finalFit.energyIndex : parseFloat(metrics.energyIndex || 0)).toFixed(2))
+    });
 
     return {
       success: true,
       path: densePath,
       waypoints: globalBest,
       iterationHistory,
+      progressHistory,
       computeTimeMs,
       ...metrics
     };
@@ -460,6 +510,7 @@ class SomersaultMonkeySearchPlanner {
       total,
       timeIndex,
       energyIndex,
+      turnDeg: (totalTurningRad * 180) / Math.PI,
       proximityPenalty,
       curvatureViolations
     };

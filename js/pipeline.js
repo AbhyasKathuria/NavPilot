@@ -71,6 +71,11 @@ class ThreeStageHybridPlanner {
 
     const coarseWaypoints = this.extractCoarseWaypoints(aStarResult.path, shipDraft, requiredClearance);
     const metrics = this.evaluateFinalTrajectory(aStarResult.path, ship, aisSystem, obstacleManager);
+    const totalStage1Ms = performance.now() - startTime;
+    const s1Prog = (aStarResult.progressHistory || []).map(p => ({ ...p }));
+    if (s1Prog.length > 0) {
+      s1Prog[s1Prog.length - 1].elapsedMs = totalStage1Ms;
+    }
 
     return {
       success: true,
@@ -80,7 +85,9 @@ class ThreeStageHybridPlanner {
       waypoints: coarseWaypoints,
       explored: aStarResult.explored,
       nodesExpanded: aStarResult.nodesExpanded,
-      computeTimeMs: performance.now() - startTime,
+      progressHistory: s1Prog,
+      trajectorySeries: this.buildTrajectorySeries(aStarResult.path, ship),
+      computeTimeMs: totalStage1Ms,
       ...metrics
     };
   }
@@ -125,6 +132,11 @@ class ThreeStageHybridPlanner {
 
     const densePath = this.smoother.interpolateWaypoints(feasibleWaypoints, 0.35);
     const metrics = this.evaluateFinalTrajectory(densePath, ship, aisSystem, obstacleManager);
+    const totalStage2Ms = performance.now() - startTime;
+    const s2Prog = (rrtResult.progressHistory || []).map(p => ({ ...p }));
+    if (s2Prog.length > 0) {
+      s2Prog[s2Prog.length - 1].elapsedMs = totalStage2Ms;
+    }
 
     return {
       success: true,
@@ -135,7 +147,9 @@ class ThreeStageHybridPlanner {
       tree: rrtResult.tree || [],
       treeEdges: rrtResult.treeEdges || [],
       nodesSampled: (rrtResult.tree || []).length,
-      computeTimeMs: performance.now() - startTime,
+      progressHistory: s2Prog,
+      trajectorySeries: this.buildTrajectorySeries(densePath, ship),
+      computeTimeMs: totalStage2Ms,
       ...metrics
     };
   }
@@ -197,6 +211,11 @@ class ThreeStageHybridPlanner {
       hybridMetrics = this.evaluateFinalTrajectory(hybridPath, ship, aisSystem, obstacleManager);
     }
 
+    const totalStage3Ms = performance.now() - startTime;
+    const s3Prog = (smsResult.progressHistory || []).map(p => ({ ...p }));
+    if (s3Prog.length > 0) {
+      s3Prog[s3Prog.length - 1].elapsedMs = totalStage3Ms;
+    }
     return {
       success: true,
       id: 'stage3',
@@ -204,7 +223,10 @@ class ThreeStageHybridPlanner {
       path: smsRawPath,
       waypoints: finalWaypoints,
       iterationHistory: smsResult.iterationHistory || [],
-      computeTimeMs: performance.now() - startTime,
+      progressHistory: s3Prog,
+      smsComputeTimeMs: smsResult.computeTimeMs || totalStage3Ms,
+      trajectorySeries: this.buildTrajectorySeries(smsRawPath, ship),
+      computeTimeMs: totalStage3Ms,
       ...smsMetrics,
       hybrid: {
         success: true,
@@ -212,7 +234,9 @@ class ThreeStageHybridPlanner {
         name: 'Combined 3-Stage Hybrid Optimal (Fig 3.2)',
         path: hybridPath,
         waypoints: finalWaypoints,
-        computeTimeMs: performance.now() - startTime,
+        trajectorySeries: this.buildTrajectorySeries(hybridPath, ship),
+        stageLatencyMs: totalStage3Ms,
+        computeTimeMs: totalStage3Ms,
         ...hybridMetrics
       }
     };
@@ -276,7 +300,108 @@ class ThreeStageHybridPlanner {
       }
     }
 
+    if (stage3 && stage3.hybrid) {
+      const h = stage3.hybrid;
+      const t1 = stage1 && stage1.computeTimeMs ? stage1.computeTimeMs : 0;
+      const t2 = stage2 && stage2.computeTimeMs ? stage2.computeTimeMs : 0;
+      const t3 = stage3 && stage3.computeTimeMs ? stage3.computeTimeMs : 0;
+      h.totalPipelineMs = t1 + t2 + t3;
+      h.computeTimeMs = h.totalPipelineMs;
+      h.progressHistory = this.buildHybridProgressHistory(stage1, stage2, stage3, h);
+    }
+
     return bestCandidate;
+  }
+
+  /**
+   * Builds a multi-stage convergence profile across A* -> RRT* -> SMSO -> Hybrid Dubins
+   */
+  buildHybridProgressHistory(stage1, stage2, stage3, hybrid) {
+    const t1 = stage1?.computeTimeMs || 0;
+    const t2 = stage2?.computeTimeMs || 0;
+    const tSmo = stage3?.smsComputeTimeMs || (stage3?.computeTimeMs || 0) * 0.8;
+    const t3 = stage3?.computeTimeMs || 0;
+    const s1 = stage1 || hybrid;
+    const s2 = stage2 || s1;
+    const s3 = stage3 || s2;
+    const h = hybrid || s3;
+
+    const toPt = (pct, label, elapsedMs, c) => ({
+      pct,
+      label,
+      elapsedMs: Number(elapsedMs.toFixed(3)),
+      lengthMeters: Number((c?.lengthMeters || 0).toFixed(1)),
+      turnDeg: Number((c?.smoothnessDeg || 0).toFixed(1)),
+      energyIndex: Number(parseFloat(c?.energyIndex || 0).toFixed(2)),
+      score: Number((c?.optimalityScore ?? 0).toFixed(3))
+    });
+
+    return [
+      toPt(0, 'Init', 0, s1),
+      toPt(25, '1. A*', t1, s1),
+      toPt(55, '2. RRT*', t1 + t2, s2),
+      toPt(80, '3. SMSO', t1 + t2 + tSmo, s3),
+      toPt(100, 'Hybrid Optimal', t1 + t2 + t3, h)
+    ];
+  }
+
+  /**
+   * Samples cumulative route distance, time, rudder energy, turn angle, and hull clearance (0% -> 100%)
+   */
+  buildTrajectorySeries(path, ship) {
+    if (!path || path.length < 2) return [];
+    const shipDraft = ship.draft;
+    const cruiseSpeedMs = Math.max(0.5, ship.maxSpeedMs * 0.85);
+    const cellSizeM = this.grid.cellSizeMeters;
+
+    const raw = [];
+    let cumCells = 0;
+    let cumTurnRad = 0;
+    let cumEnergy = 0;
+
+    for (let i = 0; i < path.length; i++) {
+      const pt = path[i];
+      if (i > 0) {
+        cumCells += Math.hypot(pt.x - path[i - 1].x, pt.y - path[i - 1].y);
+      }
+      if (i >= 1 && i < path.length - 1) {
+        const a1 = Math.atan2(pt.y - path[i - 1].y, pt.x - path[i - 1].x);
+        const a2 = Math.atan2(path[i + 1].y - pt.y, path[i + 1].x - pt.x);
+        let diff = Math.abs(a2 - a1);
+        if (diff > Math.PI) diff = 2 * Math.PI - diff;
+        cumTurnRad += diff;
+        cumEnergy += Math.pow(diff, 2) * 20.0;
+      }
+      const distM = cumCells * cellSizeM;
+      const edgeD = this.grid.getExactHazardDistanceMeters(pt.x, pt.y, shipDraft);
+      raw.push({
+        dist: distM,
+        time: distM / cruiseSpeedMs,
+        energy: cumEnergy,
+        turn: (cumTurnRad * 180) / Math.PI,
+        clearance: edgeD
+      });
+    }
+
+    const sampleCount = Math.min(28, raw.length);
+    const series = [];
+    for (let s = 0; s < sampleCount; s++) {
+      const idx = sampleCount === 1 ? 0 : Math.round((s / (sampleCount - 1)) * (raw.length - 1));
+      const item = raw[idx];
+      series.push({
+        pct: sampleCount === 1 ? 100 : (s / (sampleCount - 1)) * 100,
+        dist: Number(item.dist.toFixed(1)),
+        time: Number(item.time.toFixed(2)),
+        energy: Number(item.energy.toFixed(2)),
+        turn: Number(item.turn.toFixed(1)),
+        clearance: Number(item.clearance.toFixed(1))
+      });
+    }
+    if (series.length > 0) {
+      series[0].pct = 0;
+      series[series.length - 1].pct = 100;
+    }
+    return series;
   }
 
   /**

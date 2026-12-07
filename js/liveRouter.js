@@ -298,6 +298,9 @@ window.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => { state.map.resize(); }, 60);
       }
     }
+    if (window.NavPilotCharts) {
+      setTimeout(() => { window.NavPilotCharts.resizeAll(); }, 75);
+    }
   }
 
   tab1.addEventListener('click', () => activateTab('dash1'));
@@ -885,7 +888,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const r = state.routeData.routes || {};
     setGeoJsonData('live-stage1-src', lineFC(r.stage1?.coordinates));
     setGeoJsonData('live-stage2-src', lineFC(r.stage2?.coordinates));
-    setGeoJsonData('live-stage3-src', lineFC(r.stage3?.coordinates));
+    setGeoJsonData('live-stage3-src', lineFC(r.optimal?.coordinates || r.hybrid?.coordinates || r.stage3?.coordinates));
     setGeoJsonData('live-pathb-src', lineFC(state.pathBCoords));
   }
 
@@ -1143,6 +1146,12 @@ window.addEventListener('DOMContentLoaded', () => {
       }
 
       updateRouteTablesAndTelemetry(data);
+      if (window.NavPilotCharts) {
+        window.NavPilotCharts.updateDashboard2(data, {
+          tag: customStart ? `Path B #${state.ownShip.totalReplans}` : 'Ocean Solve',
+          recordHistory: true
+        });
+      }
       syncAllMapData();
 
       if (!customStart && state.map && optCoords.length >= 2) {
@@ -1433,10 +1442,18 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Curvature Chaikin fillet rounding ONLY when Water Line-Of-Sight passes 100%!
     const s2Coords = [rrtPts[0]];
+    const s2Progress = [{ pct: 0, elapsedMs: 0, nodesSampled: 1, treeCost: 0, turnDeg: 0 }];
+    let s2CumNm = 0;
+    let s2CumTurn = 0;
+    const s2TotalVerts = Math.max(1, rrtPts.length - 2);
     for (let i = 1; i < rrtPts.length - 1; i++) {
       const p0 = s2Coords[s2Coords.length - 1], p1 = rrtPts[i], p2 = rrtPts[i + 1];
       const leg1 = haversineNm(p0[1], wrapLon(p0[0]), p1[1], wrapLon(p1[0]));
       const leg2 = haversineNm(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]));
+      const b1 = bearingDeg(p0[1], wrapLon(p0[0]), p1[1], wrapLon(p1[0]));
+      const b2 = bearingDeg(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]));
+      s2CumNm += leg1;
+      s2CumTurn += Math.abs(((b2 - b1 + 540) % 360) - 180);
       if (leg1 > 35 && leg2 > 35) {
         const q = [p1[0] * 0.74 + p0[0] * 0.26, p1[1] * 0.74 + p0[1] * 0.26];
         const r = [p1[0] * 0.74 + p2[0] * 0.26, p1[1] * 0.74 + p2[1] * 0.26];
@@ -1444,13 +1461,42 @@ window.addEventListener('DOMContentLoaded', () => {
             OceanEngineJS.waterLineOfSight(q[1], wrapLon(q[0]), r[1], wrapLon(r[0]), 14) &&
             OceanEngineJS.waterLineOfSight(r[1], wrapLon(r[0]), p2[1], wrapLon(p2[0]), 14)) {
           s2Coords.push(q, r);
+          if (i % Math.max(1, Math.floor(s2TotalVerts / 14)) === 0) {
+            s2Progress.push({
+              pct: Number(((i / s2TotalVerts) * 95).toFixed(1)),
+              elapsedMs: Number((performance.now() - t2).toFixed(3)),
+              nodesSampled: s2Coords.length * 4,
+              treeCost: Number(s2CumNm.toFixed(1)),
+              turnDeg: Number(s2CumTurn.toFixed(1))
+            });
+          }
           continue;
         }
       }
       s2Coords.push(p1);
+      if (i % Math.max(1, Math.floor(s2TotalVerts / 14)) === 0) {
+        s2Progress.push({
+          pct: Number(((i / s2TotalVerts) * 95).toFixed(1)),
+          elapsedMs: Number((performance.now() - t2).toFixed(3)),
+          nodesSampled: s2Coords.length * 4,
+          treeCost: Number(s2CumNm.toFixed(1)),
+          turnDeg: Number(s2CumTurn.toFixed(1))
+        });
+      }
     }
     s2Coords.push(rrtPts[rrtPts.length - 1]);
     const t2Ms = performance.now() - t2;
+    let s2FinalNm = 0;
+    for (let i = 1; i < s2Coords.length; i++) {
+      s2FinalNm += haversineNm(s2Coords[i - 1][1], wrapLon(s2Coords[i - 1][0]), s2Coords[i][1], wrapLon(s2Coords[i][0]));
+    }
+    s2Progress.push({
+      pct: 100,
+      elapsedMs: Number(t2Ms.toFixed(3)),
+      nodesSampled: s2Coords.length * 4,
+      treeCost: Number(s2FinalNm.toFixed(1)),
+      turnDeg: Number(s2CumTurn.toFixed(1))
+    });
 
     // -------------------------------------------------------------------------
     // STAGE 3: Somersault Monkey Search (Climb -> Watch-Jump -> Somersault)
@@ -1485,10 +1531,22 @@ window.addEventListener('DOMContentLoaded', () => {
       return { total: dist + energyRudder * 1.4 + turn * 0.25 + hazPen, dist, turn, energyRudder, hazHits };
     };
 
+    const initS3Fit = computeFitnessJS(s3Coords);
+    const s3Progress = [{
+      iter: 0,
+      pct: 0,
+      elapsedMs: 0,
+      bestFitness: Number(initS3Fit.total.toFixed(2)),
+      avgFitness: Number((initS3Fit.total * 1.03).toFixed(2)),
+      energyRudder: Number((initS3Fit.energyRudder + initS3Fit.dist * 0.008).toFixed(2))
+    }];
+
     if (movable.length > 0) {
-      let bestFit = computeFitnessJS(s3Coords);
+      let bestFit = initS3Fit;
       for (let iter = 0; iter < 8; iter++) {
         const stepNm = iter < 4 ? 12.0 : 4.5;
+        let trialSum = 0;
+        let trialCount = 0;
         for (let mIdx = 0; mIdx < movable.length; mIdx += Math.max(1, Math.floor(movable.length / 5))) {
           const i = movable[mIdx];
           const brg = bearingDeg(s3Coords[i - 1][1], wrapLon(s3Coords[i - 1][0]), s3Coords[i + 1][1], wrapLon(s3Coords[i + 1][0]));
@@ -1503,6 +1561,8 @@ window.addEventListener('DOMContentLoaded', () => {
             while (candLon - s3Coords[i - 1][0] < -180) candLon += 360;
             s3Coords[i] = [candLon, nLat];
             const f = computeFitnessJS(s3Coords);
+            trialSum += f.total;
+            trialCount++;
             if (f.total < bestFit.total) {
               bestFit = f;
             } else {
@@ -1510,9 +1570,77 @@ window.addEventListener('DOMContentLoaded', () => {
             }
           }
         }
+        const avgTrial = trialCount > 0 ? (trialSum / trialCount) : bestFit.total;
+        s3Progress.push({
+          iter: iter + 1,
+          pct: Number((((iter + 1) / 8) * 100).toFixed(1)),
+          elapsedMs: Number((performance.now() - t3).toFixed(3)),
+          bestFitness: Number(bestFit.total.toFixed(2)),
+          avgFitness: Number(avgTrial.toFixed(2)),
+          energyRudder: Number((bestFit.energyRudder + bestFit.dist * 0.008).toFixed(2))
+        });
       }
+    } else {
+      const endMs = Number((performance.now() - t3).toFixed(3));
+      s3Progress.push({
+        iter: 1,
+        pct: 100,
+        elapsedMs: endMs,
+        bestFitness: Number(initS3Fit.total.toFixed(2)),
+        avgFitness: Number(initS3Fit.total.toFixed(2)),
+        energyRudder: Number((initS3Fit.energyRudder + initS3Fit.dist * 0.008).toFixed(2))
+      });
     }
     const t3Ms = performance.now() - t3;
+
+    // -------------------------------------------------------------------------
+    // COMBINED 3-STAGE HYBRID OPTIMAL (LOS Pruning + Tangent Curvature)
+    // -------------------------------------------------------------------------
+    const tHybStart = performance.now();
+    let sHybridCoords = [s3Coords[0]];
+    {
+      let idx = 0;
+      while (idx < s3Coords.length - 1) {
+        let chosen = idx + 1;
+        const maxJ = Math.min(s3Coords.length - 1, idx + 4);
+        for (let j = maxJ; j > idx + 1; j--) {
+          const p1 = s3Coords[idx], p2 = s3Coords[j];
+          const segD = haversineNm(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]));
+          if (segD <= 360 && OceanEngineJS.waterLineOfSight(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]), 12)) {
+            const hazHit = hazards.some(hz => minDistNmToRoute(hz.lat, hz.lon, [p1, p2]) < Number(hz.radiusNm || 25) + 5);
+            if (!hazHit) { chosen = j; break; }
+          }
+        }
+        sHybridCoords.push(s3Coords[chosen]);
+        idx = chosen;
+      }
+      if (sHybridCoords.length >= 4) {
+        const curved = [sHybridCoords[0]];
+        for (let i = 1; i < sHybridCoords.length - 1; i++) {
+          const p0 = curved[curved.length - 1], p1 = sHybridCoords[i], p2 = sHybridCoords[i + 1];
+          const b1 = bearingDeg(p0[1], wrapLon(p0[0]), p1[1], wrapLon(p1[0]));
+          const b2 = bearingDeg(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]));
+          const turn = Math.abs(((b2 - b1 + 540) % 360) - 180);
+          const leg1 = haversineNm(p0[1], wrapLon(p0[0]), p1[1], wrapLon(p1[0]));
+          const leg2 = haversineNm(p1[1], wrapLon(p1[0]), p2[1], wrapLon(p2[0]));
+          if (turn > 12 && leg1 > 20 && leg2 > 20) {
+            const q = [p1[0] * 0.78 + p0[0] * 0.22, p1[1] * 0.78 + p0[1] * 0.22];
+            const r = [p1[0] * 0.78 + p2[0] * 0.22, p1[1] * 0.78 + p2[1] * 0.22];
+            if (OceanEngineJS.waterLineOfSight(p0[1], wrapLon(p0[0]), q[1], wrapLon(q[0]), 12) &&
+                OceanEngineJS.waterLineOfSight(q[1], wrapLon(q[0]), r[1], wrapLon(r[0]), 12) &&
+                OceanEngineJS.waterLineOfSight(r[1], wrapLon(r[0]), p2[1], wrapLon(p2[0]), 12)) {
+              curved.push(q, r);
+              continue;
+            }
+          }
+          curved.push(p1);
+        }
+        curved.push(sHybridCoords[sHybridCoords.length - 1]);
+        sHybridCoords = curved;
+      }
+    }
+    const tHybExtraMs = performance.now() - tHybStart;
+    const tHybTotalMs = t1Ms + t2Ms + t3Ms + tHybExtraMs;
 
     // Fetch live Open-Meteo Marine weather along verified water waypoints
     let weatherRows = [];
@@ -1565,12 +1693,88 @@ window.addEventListener('DOMContentLoaded', () => {
     const m1 = makeMetrics(s1Coords, t1Ms);
     const m2 = makeMetrics(s2Coords, t2Ms);
     const m3 = makeMetrics(s3Coords, t3Ms);
+    const mHybrid = makeMetrics(sHybridCoords, tHybTotalMs);
+
+    const buildStage1ProgressJS = (pts, totalMs) => {
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum[i - 1] + haversineNm(pts[i - 1][1], wrapLon(pts[i - 1][0]), pts[i][1], wrapLon(pts[i][0])));
+      }
+      const out = [];
+      const steps = Math.min(18, pts.length);
+      for (let s = 0; s < steps; s++) {
+        const idx = steps === 1 ? 0 : Math.round((s / (steps - 1)) * (pts.length - 1));
+        const pct = steps === 1 ? 100 : (s / (steps - 1)) * 100;
+        const gNm = cum[idx];
+        const hNm = haversineNm(pts[idx][1], wrapLon(pts[idx][0]), dest.lat, dest.lon);
+        out.push({
+          pct: Number(pct.toFixed(1)),
+          elapsedMs: Number(((pct / 100) * totalMs).toFixed(3)),
+          nodesExpanded: Math.max(1, Math.round((pct / 100) * (s1Res.nodesExpanded || pts.length))),
+          gCost: Number(gNm.toFixed(1)),
+          fCost: Number((gNm + hNm).toFixed(1))
+        });
+      }
+      return out;
+    };
+
+    const buildTrajJS = (pts, m) => {
+      if (!pts || pts.length < 2) return [];
+      const validW = weatherRows.filter(w => w.waveHeightM != null);
+      const localWave = (lat, lon) => {
+        if (!validW.length) return Number(maxWave || 0);
+        let best = validW[0], bestD = Infinity;
+        validW.forEach(w => {
+          const d = haversineNm(lat, lon, w.lat, w.lon);
+          if (d < bestD) { bestD = d; best = w; }
+        });
+        return Number(best.waveHeightM);
+      };
+      const raw = [];
+      let cumD = 0, cumT = 0, cumR = 0;
+      const spd = Math.max(5, speedKn);
+      for (let i = 0; i < pts.length; i++) {
+        if (i > 0) cumD += haversineNm(pts[i - 1][1], wrapLon(pts[i - 1][0]), pts[i][1], wrapLon(pts[i][0]));
+        if (i >= 1 && i < pts.length - 1) {
+          const b1 = bearingDeg(pts[i - 1][1], wrapLon(pts[i - 1][0]), pts[i][1], wrapLon(pts[i][0]));
+          const b2 = bearingDeg(pts[i][1], wrapLon(pts[i][0]), pts[i + 1][1], wrapLon(pts[i + 1][0]));
+          const diffDeg = Math.abs(((b2 - b1 + 540) % 360) - 180);
+          cumT += diffDeg;
+          const r = toRad(diffDeg);
+          cumR += r * r * 20.0;
+        }
+        raw.push({
+          dist: cumD,
+          time: cumD / spd,
+          energy: cumR + cumD * 0.008,
+          turn: cumT,
+          wave: localWave(pts[i][1], wrapLon(pts[i][0]))
+        });
+      }
+      const steps = Math.min(26, raw.length);
+      const out = [];
+      for (let s = 0; s < steps; s++) {
+        const idx = steps === 1 ? 0 : Math.round((s / (steps - 1)) * (raw.length - 1));
+        const pct = steps === 1 ? 100 : (s / (steps - 1)) * 100;
+        const it = raw[idx];
+        out.push({
+          pct: Number(pct.toFixed(1)),
+          dist: Number(it.dist.toFixed(1)),
+          time: Number(it.time.toFixed(2)),
+          energy: Number(it.energy.toFixed(2)),
+          turn: Number(it.turn.toFixed(1)),
+          wave: Number(it.wave.toFixed(2))
+        });
+      }
+      return out;
+    };
 
     // Dashboard 1 Exact Normalized Optimal Selection Formula (0.40/0.30/0.15/0.20)
     const cands = [
       { id: 'stage1', name: '1. A* Sea Network (MARNET)', coords: s1Coords, m: m1 },
       { id: 'stage2', name: '2. RRT* Kinematic Refinement', coords: s2Coords, m: m2 },
-      { id: 'stage3', name: '3. Somersault Monkey Search', coords: s3Coords, m: m3 }
+      { id: 'stage3', name: '3. Somersault Monkey Search', coords: s3Coords, m: m3 },
+      { id: 'hybrid', name: 'Combined 3-Stage Hybrid Optimal', coords: sHybridCoords, m: mHybrid }
     ];
     const minL = Math.min(...cands.map(c => c.m.lengthNm));
     const maxL = Math.max(minL + 1, ...cands.map(c => c.m.lengthNm));
@@ -1585,15 +1789,32 @@ window.addEventListener('DOMContentLoaded', () => {
     cands.sort((a, b) => a.score - b.score);
     const win = cands[0];
 
+    const s1Prog = buildStage1ProgressJS(s1Coords, t1Ms);
+    const hybProg = [
+      { pct: 0, label: 'Init', elapsedMs: 0, lengthNm: m1.lengthNm, turnDeg: m1.smoothnessDeg, energyIndex: m1.energyIndex },
+      { pct: 25, label: '1. A*', elapsedMs: Number(t1Ms.toFixed(2)), lengthNm: m1.lengthNm, turnDeg: m1.smoothnessDeg, energyIndex: m1.energyIndex },
+      { pct: 55, label: '2. RRT*', elapsedMs: Number((t1Ms + t2Ms).toFixed(2)), lengthNm: m2.lengthNm, turnDeg: m2.smoothnessDeg, energyIndex: m2.energyIndex },
+      { pct: 80, label: '3. SMSO', elapsedMs: Number((t1Ms + t2Ms + t3Ms).toFixed(2)), lengthNm: m3.lengthNm, turnDeg: m3.smoothnessDeg, energyIndex: m3.energyIndex },
+      { pct: 100, label: 'Hybrid Optimal', elapsedMs: Number(tHybTotalMs.toFixed(2)), lengthNm: mHybrid.lengthNm, turnDeg: mHybrid.smoothnessDeg, energyIndex: mHybrid.energyIndex }
+    ];
+
+    const s1Traj = buildTrajJS(s1Coords, m1);
+    const s2Traj = buildTrajJS(s2Coords, m2);
+    const s3Traj = buildTrajJS(s3Coords, m3);
+    const hybTraj = buildTrajJS(sHybridCoords, mHybrid);
+    const winTraj = win.id === 'stage1' ? s1Traj : (win.id === 'stage2' ? s2Traj : (win.id === 'stage3' ? s3Traj : hybTraj));
+    const winProg = win.id === 'stage1' ? s1Prog : (win.id === 'stage2' ? s2Progress : (win.id === 'stage3' ? s3Progress : hybProg));
+
     return {
       success: true,
       winnerId: win.id,
       winnerName: win.name,
       routes: {
-        stage1: { coordinates: OceanEngineJS.unwrapSequence(s1Coords), metrics: m1 },
-        stage2: { coordinates: OceanEngineJS.unwrapSequence(s2Coords), metrics: m2 },
-        stage3: { coordinates: OceanEngineJS.unwrapSequence(s3Coords), metrics: m3 },
-        optimal: { coordinates: OceanEngineJS.unwrapSequence(win.coords), metrics: win.m }
+        stage1: { coordinates: OceanEngineJS.unwrapSequence(s1Coords), nodesCount: s1Res.nodesExpanded || s1Coords.length, metrics: m1, progressHistory: s1Prog, trajectorySeries: s1Traj },
+        stage2: { coordinates: OceanEngineJS.unwrapSequence(s2Coords), nodesCount: s2Coords.length * 4, metrics: m2, progressHistory: s2Progress, trajectorySeries: s2Traj },
+        stage3: { coordinates: OceanEngineJS.unwrapSequence(s3Coords), nodesCount: 8, metrics: m3, progressHistory: s3Progress, trajectorySeries: s3Traj },
+        hybrid: { coordinates: OceanEngineJS.unwrapSequence(sHybridCoords), nodesCount: sHybridCoords.length, metrics: mHybrid, progressHistory: hybProg, trajectorySeries: hybTraj },
+        optimal: { coordinates: OceanEngineJS.unwrapSequence(win.coords), metrics: win.m, progressHistory: winProg, trajectorySeries: winTraj }
       },
       weatherAlongPath: weatherRows,
       storms: [],
@@ -1647,12 +1868,13 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    // 3-Algorithm Comparison Table
+    // 4-Algorithm Ocean Route Comparison Table
     if (el.comparisonTbody) {
       const stages = [
         { id: 'stage1', name: '1. Searoute Network (A*)', res: r.stage1?.metrics },
         { id: 'stage2', name: '2. Geodesic RRT* Kinematic', res: r.stage2?.metrics },
-        { id: 'stage3', name: '3. Somersault Monkey Search', res: r.stage3?.metrics }
+        { id: 'stage3', name: '3. Somersault Monkey Search', res: r.stage3?.metrics },
+        { id: 'hybrid', name: 'Combined 3-Stage Hybrid Optimal', res: r.hybrid?.metrics }
       ];
       el.comparisonTbody.innerHTML = '';
       stages.forEach(st => {

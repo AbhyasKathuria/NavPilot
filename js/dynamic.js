@@ -510,6 +510,9 @@ class DynamicObstacleManager {
       ship.state = 'CRUISING';
       ship.targetSpeed = ship.maxSpeedMs;
       this.isReplanning = false;
+      if (typeof window !== 'undefined' && window.NavPilotCharts) {
+        window.NavPilotCharts.updateDashboard1(rerouteResult, { tag: `Path B #${ship.totalReplans}`, recordHistory: true });
+      }
       if (logCallback) {
         logCallback(`✅ FULL PATH RECALCULATED: Avoidance Route (Path B) active! Length: ${rerouteResult.lengthMeters.toFixed(0)}m, Min Clearance: ${rerouteResult.minClearanceMeters.toFixed(1)}m. Resuming autonomous navigation.`, 'success');
       }
@@ -530,6 +533,9 @@ class DynamicObstacleManager {
         ship.state = 'CRUISING';
         ship.targetSpeed = ship.maxSpeedMs;
         this.isReplanning = false;
+        if (typeof window !== 'undefined' && window.NavPilotCharts) {
+          window.NavPilotCharts.updateDashboard1(staticFallback, { tag: `Path B #${ship.totalReplans}`, recordHistory: true });
+        }
         if (logCallback) {
           logCallback(`Fallback Avoidance Route (Path B) engaged! Length: ${staticFallback.lengthMeters.toFixed(0)}m.`, 'success');
         }
