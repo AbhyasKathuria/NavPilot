@@ -142,6 +142,83 @@ NavPilot now features **two synchronized navigation dashboards** in one applicat
 
 ---
 
+## 🧪 Dashboard 1: Grid Simulator — Unified Flowchart, Algorithm & Formulae
+
+```mermaid
+flowchart TD
+    START(["START: Dashboard 1 Grid Simulator (Port M → Port N)"]) --> INIT["[Phase 0] Grid, EDT & Ship Domain
+    Alg: Build 50×50 grid (50 m/cell); 8-dir BFS EDT; set Blue Ellipse
+    SS = L × B × D = 76,800 m³ | κ ≤ 1/R_min = 0.0025 m⁻¹
+    R_dom(v) = B/2 + 15 + (Δ/50000)·12 + (v/v_max)·8 (= 49 m)
+    Ellipse: (elx/a)² + (ely/b)² ≤ 1 | d_stop = max(25, v²/(2·0.12g))"]
+
+    INIT --> S1["[Stage 1] A* Global Bathymetric Search
+    Alg: 8-conn search (no diag corner-cut, depth ≥ D, 3-tier fallback)
+    h(n) = (|Δx|+|Δy|) + (√2−2)·min(|Δx|,|Δy|)
+    g_new = g + c_dir + P_dyn + max(0, (60−d_edge)·0.015), f = g+h"]
+
+    S1 --> D1{"Path Found?"}
+    D1 -- "No" --> BLK(["BLOCKED: No Navigable Channel"])
+    D1 -- "Yes (LOS Waypoints)" --> S2["[Stage 2] Curvature-Constrained RRT*
+    Alg: Sample N_s ∈ [12,28] in 2.4-cell corridor; LOS rewire shortcuts
+    Δθ_max = 1.8 / max(1, R_min/50); θ_new = θ + clamp(Δθ, ±Δθ_max)
+    cost = cost_near + step + 2.0·|Δθ_clamped|"]
+
+    S2 --> S3["[Stage 3] Somersault Monkey Search + Dubins
+    Alg: 10 monkeys (14 iters): Climb → Watch-Jump → Somersault → Prune
+    FF = 1.0·L + 12.0·∑20(Δψ)² + 1.2·P_prox + 150·N_curv (∞ if breach)
+    Δl(t) = max(0.15, 0.65(1−t/T)) | r_jump(t) = max(0.35, 1.4(1−t/T))
+    Somersault: X' = X + 0.4(B_elite3 − X) + ε | Dubins: T_d = R·tan(|Δθ|/2)"]
+
+    S3 --> AUD["[Phase 4] Zero-Collision Audit & Winner Selection
+    Alg: Sub-sample 4 candidates at 0.25-cell step; pick min score J
+    J = 0.40·L̂ + 0.30·Ψ̂ + 0.15·min(2, E/100) − 0.20·Ĉ + 0.15·𝕀_A* + 1.5·N_dyn"]
+
+    AUD --> D2{"Safe Candidate Exists?"}
+    D2 -- "No" --> REJ(["ABORT: Corridor Unsafe"])
+    D2 -- "Yes (Path A)" --> RT["[Phase 5] 60 FPS Loop: AIS Motion, CPA/TCPA & Blue Domain
+    Alg: Move AIS/debris by dt; scan ellipse + 0.35-cell ahead + CPA(t)
+    v_AIS = (SOG·0.514444)/50 | d(t) = 50·||p_ASV(t) − p_j(t)||
+    Alert if CPA under R_dom,asv + R_dom,j + 12 m (over t ∈ [0, H])"]
+
+    RT --> D3{"Threat or Blue Circle Breach?"}
+    D3 -- "Yes" --> STOP["Immediate Full Stop (v ← 0) & Replan (A*→RRT*→SMSO)"]
+    STOP --> D4{"Path B Found?"}
+    D4 -- "Yes" --> PATHB["Activate Path B (Path A dashed), Resume CRUISING"]
+    D4 -- "No" --> HOLD["HOLD_WAIT / Static Fallback / EMERGENCY_STOP (P = −0.7)"]
+    PATHB --> RT
+    HOLD --> RT
+
+    D3 -- "No" --> KIN["[Phase 6] Ship Kinematics & Border Guard
+    Alg: Ramp v, steer Δψ, clamp off land/shoal, log energy
+    Δs = (v·dt)/50 | ΔE = ((v/v_max)·100 + |δ_r|·60)·dt"]
+
+    KIN --> D5{"Dist to Port N under 0.25 cells?"}
+    D5 -- "No (Next Frame)" --> RT
+    D5 -- "Yes" --> END(["END: ARRIVED AT PORT N (0 Collisions)"])
+```
+
+### Summary in Words
+1. **Grid, Clearance & Ship Domain:** Builds a `50 × 50` bathymetric grid (`50 m/cell`, `2,500 m × 2,500 m`), runs an 8-direction BFS distance field (`EDT`), and computes the volumetric domain (`SS = L × B × D = 76,800 m³`), dynamic safety radius (`49 m` at `18 kn`), bow-shifted Blue Ellipse, stopping distance (`d_stop`), and curvature bound (`κ ≤ 1/R_min = 0.0025 m⁻¹`).
+2. **Stage 1 — A\* Global Search:** Searches 8-connected deep-water cells (`depth ≥ D`, preventing diagonal corner cuts and checking predicted AIS/debris traffic across a 3-tier fallback) using the octile heuristic and edge-clearance bias, then compresses into line-of-sight coarse waypoints.
+3. **Stage 2 — RRT\* Kinematic Refinement:** Samples `12–28` points per leg in a `2.4`-cell corridor around A\* waypoints, clamps steering turns by `R_min`, avoids AIS/debris buffers, and rewires line-of-sight shortcuts.
+4. **Stage 3 — Somersault Monkey Search + Dubins Smoothing:** Evolves `10` candidate paths over `14` iterations via **Climb**, **Watch-Jump**, and **Somersault** (elite barycenter convergence), then prunes redundant bends and applies Dubins circular arc fillets.
+5. **Zero-Collision Audit & Winner Selection:** Sub-samples all 4 candidate paths (`Stage 1`, `Stage 2`, `Stage 3`, `Hybrid`) at `0.25`-cell resolution and picks the collision-free route with the lowest normalized utility score `J` as **Path A**.
+6. **Real-Time 60 FPS Loop & Path B Avoidance:** Advances AIS traffic and drift hazards every frame while checking the Blue Domain ellipse, static path lookahead, and future `CPA/TCPA`. Any conflict triggers an immediate full stop (`0 kn`) and reruns Stages `1 → 3` to activate **Path B** (or `HOLD_WAIT` / `EMERGENCY_STOP` if blocked) until arrival within `0.25` cells of **Port N**.
+
+### Live AIS Traffic Table Reference (`Active Ships, Mini-Ships & Obstacles`)
+| Column / Control | Full Form | Meaning & Units |
+| :--- | :--- | :--- |
+| **SOG** | Speed Over Ground | Vessel speed in **knots (`kn`)** (`1 kn = 0.514444 m/s`). |
+| **COG** | Course Over Ground | Travel heading in **degrees (`°`)** (`0°` N, `90°` E, `180°` S, `270°` W). |
+| **CPA** | Closest Point of Approach | Minimum predicted separation (**m**) between the cargo ASV and target over the lookahead horizon. |
+| **TCPA** | Time to Closest Point of Approach | Time remaining (**s**) until `CPA` (`0.0s` = closest now and diverging). |
+| **Class** | Vessel Category | **Cargo** (commercial cargo vessel) or **Mini** (patrol / harbor / mini craft). |
+| **Risk** | Collision Risk Level | **Clear** (safe), **Caution** (near buffer), or **Alert** (`CPA` breaches combined safety domain). |
+| **Del** | Delete | Removes the target ship from the chart. |
+
+---
+
 ## 🚀 Quickstart
 
 ### Option 1: Dual-Dashboard Web App + Live Proxy Server
